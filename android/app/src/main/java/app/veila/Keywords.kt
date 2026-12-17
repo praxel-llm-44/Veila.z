@@ -39,7 +39,14 @@ object Keywords {
     /** Markers that a nearby image is an advertisement. */
     val AD_MARKERS = listOf("sponsored", "promoted", "ממומן", "מודעה", "פרסומת", "ad ·", "ad•")
 
-    /** Returns the first matching category for [text] under [policy], or null. */
+    /** Categories that always apply wherever the text appears. */
+    val ALWAYS = setOf("test", "keyword")
+
+    /**
+     * Returns the first matching category for [text] under [policy], or null.
+     * "test" and "keyword" (words the user added) apply everywhere; built-in
+     * category words are meant for ads, and the caller decides where they count.
+     */
     fun match(text: String, policy: Policy): String? {
         val t = text.lowercase()
         if (TEST_TRIGGER in t) return "test"

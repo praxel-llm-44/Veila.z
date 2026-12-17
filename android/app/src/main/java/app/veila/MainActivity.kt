@@ -138,7 +138,17 @@ class MainActivity : Activity() {
             })
             addView(row)
         }
-        addView(body("🖼 = מזוהה גם בתמונות", size = 12f))
+        addView(body("🖼 = מזוהה גם בתמונות. שאר הסוגים מזוהים לפי מילים, ורק בתוך פרסומות (ליד \"ממומן\" / \"Sponsored\").", size = 12f))
+        addView(android.widget.Switch(this@MainActivity).apply {
+            text = "חסום מילים גם מחוץ לפרסומות (מחמיר, לילדים)"
+            setTextColor(Ui.TEXT)
+            isChecked = p.textEverywhere
+            setPadding(0, dp(10), 0, dp(4))
+            setOnCheckedChangeListener { _, on ->
+                guarded { PolicyStore.update(this@MainActivity) { it.copy(textEverywhere = on) } }
+            }
+        })
+        addView(body("כבוי: מיילים, חיפושים והודעות לא יוסתרו בגלל מילה. מילים שהוספת בעצמך נחסמות בכל מקום.", size = 12f))
     }
 
     // ---------------------------------------------------------------- sensitivity

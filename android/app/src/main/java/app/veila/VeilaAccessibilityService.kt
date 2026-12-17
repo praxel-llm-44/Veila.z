@@ -169,6 +169,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
                 (testing || it.root?.packageName != packageName)
         }
 
+        val screenArea = screenRect().let { it.width().toFloat() * it.height() }
         val textHits = mutableListOf<Pair<Rect, String>>()
         val imageNodes = mutableListOf<ImageCandidate>()
         var blockedDomain: String? = null
@@ -178,10 +179,17 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             walk(root, 0) { node ->
                 val text = node.text?.toString() ?: node.contentDescription?.toString()
                 if (!text.isNullOrBlank()) {
-                    if (blockedDomain == null && isUrlBar(node)) blockedDomain = matchDomain(text, p)
-                    Keywords.match(text, p)?.let { cat ->
-                        val r = Rect().also(node::getBoundsInScreen)
-                        if (!r.isEmpty) textHits += r to cat
+                    val urlBar = isUrlBar(node)
+                    if (blockedDomain == null && urlBar) blockedDomain = matchDomain(text, p)
+                    // Never hide what the user is typing: inputs, search boxes, the address bar.
+                    if (!urlBar && !node.isEditable) {
+                        Keywords.match(text, p)?.let { cat ->
+                            val r = Rect().also(node::getBoundsInScreen)
+                            val fair = !r.isEmpty && r.width() * r.height() <= screenArea * MAX_TEXT_VEIL_SHARE
+                            // Built-in words only count inside ads, unless the user asked for everywhere.
+                            val applies = cat in Keywords.ALWAYS || p.textEverywhere || nearAdMarker(node)
+                            if (fair && applies) textHits += r to cat
+                        }
                     }
                 }
                 imageCandidate(node)?.let { imageNodes += it }
@@ -426,6 +434,8 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
     companion object {
         private const val TAG = "Veila"
+        /** A text match never veils more than this share of the screen. */
+        private const val MAX_TEXT_VEIL_SHARE = 0.25f
         private const val SCREENSHOT_INTERVAL_MS = 340L // Android allows ~3 screenshots per second
 
         private fun speedFor(level: Int) = when (level) {

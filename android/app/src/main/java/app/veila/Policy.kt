@@ -20,6 +20,8 @@ data class Policy(
     val blockedKeywords: List<String>,
     val blockMessageHe: String,
     val summaryHe: String,
+    /** Built-in category words are blocked only inside ads unless this is on. */
+    val textEverywhere: Boolean = false,
 ) {
     fun action(category: String): Action = categories[category] ?: Action.ALLOW
     fun hides(category: String): Boolean = action(category) != Action.ALLOW
@@ -37,6 +39,7 @@ data class Policy(
         put("blocked_keywords", JSONArray(blockedKeywords))
         put("block_message_he", blockMessageHe)
         put("summary_he", summaryHe)
+        put("text_everywhere", textEverywhere)
     }
 
     companion object {
@@ -107,6 +110,7 @@ data class Policy(
                 blockedKeywords = list("blocked_keywords"),
                 blockMessageHe = o.optString("block_message_he", DEFAULT.blockMessageHe),
                 summaryHe = o.optString("summary_he", ""),
+                textEverywhere = o.optBoolean("text_everywhere", false),
             )
         }
     }

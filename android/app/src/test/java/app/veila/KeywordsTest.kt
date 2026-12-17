@@ -32,5 +32,9 @@ class KeywordsTest {
         assertEquals("test", Keywords.match("שורת בדיקה: veila-test-block", nothing))
     }
 
+    @Test fun userWordsAlwaysApply() = assertEquals(true, "keyword" in Keywords.ALWAYS && "gambling" !in Keywords.ALWAYS)
+
+    @Test fun textEverywhereIsOffByDefault() = assertEquals(false, Policy.DEFAULT.textEverywhere)
+
     @Test fun normalTextPasses() = assertNull(Keywords.match("מזג האוויר מחר: שמשי וחם, 28 מעלות", p))
 }
