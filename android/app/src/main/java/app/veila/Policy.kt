@@ -1,0 +1,145 @@
+package app.veila
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Mirror of web/lib/policy.ts. The phone only enforces; it never needs AI to read this.
+ */
+enum class Action { BLOCK, BLUR, ALLOW }
+
+data class Policy(
+    val mode: String,
+    val sensitivity: String,
+    val categories: Map<String, Action>,
+    val blockedDomains: List<String>,
+    val allowedDomains: List<String>,
+    val blockedApps: List<String>,
+    val allowedApps: List<String>,
+    val blockedKeywords: List<String>,
+    val blockMessageHe: String,
+    val summaryHe: String,
+) {
+    fun action(category: String): Action = categories[category] ?: Action.ALLOW
+    fun hides(category: String): Boolean = action(category) != Action.ALLOW
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("mode", mode)
+        put("sensitivity", sensitivity)
+        put("categories", JSONObject().apply {
+            categories.forEach { (k, v) -> put(k, v.name.lowercase()) }
+        })
+        put("blocked_domains", JSONArray(blockedDomains))
+        put("allowed_domains", JSONArray(allowedDomains))
+        put("blocked_apps", JSONArray(blockedApps))
+        put("allowed_apps", JSONArray(allowedApps))
+        put("blocked_keywords", JSONArray(blockedKeywords))
+        put("block_message_he", blockMessageHe)
+        put("summary_he", summaryHe)
+    }
+
+    companion object {
+        val CATEGORY_LABELS = linkedMapOf(
+            "nudity" to "עירום",
+            "sexual_suggestive" to "תוכן מיני או חושפני",
+            "immodest_ads" to "פרסומות לא צנועות",
+            "violence" to "אלימות",
+            "gore" to "דם ומראות קשים",
+            "weapons" to "נשק",
+            "drugs_alcohol" to "סמים ואלכוהול",
+            "gambling" to "הימורים",
+            "profanity" to "קללות וגסויות",
+            "hate" to "שנאה והסתה",
+            "self_harm" to "פגיעה עצמית",
+            "dating" to "היכרויות",
+            "horror" to "אימה",
+        )
+
+        val DEFAULT = Policy(
+            mode = "self",
+            sensitivity = "balanced",
+            categories = mapOf(
+                "nudity" to Action.BLOCK,
+                "sexual_suggestive" to Action.BLUR,
+                "immodest_ads" to Action.BLUR,
+                "violence" to Action.ALLOW,
+                "gore" to Action.BLUR,
+                "weapons" to Action.ALLOW,
+                "drugs_alcohol" to Action.ALLOW,
+                "gambling" to Action.BLOCK,
+                "profanity" to Action.ALLOW,
+                "hate" to Action.ALLOW,
+                "self_harm" to Action.BLOCK,
+                "dating" to Action.ALLOW,
+                "horror" to Action.ALLOW,
+            ),
+            blockedDomains = emptyList(),
+            allowedDomains = emptyList(),
+            blockedApps = emptyList(),
+            allowedApps = emptyList(),
+            blockedKeywords = emptyList(),
+            blockMessageHe = "התוכן הוסתר כי הגדרת לחסום אותו",
+            summaryHe = "הגדרות ברירת מחדל: חסימת עירום, הימורים ופגיעה עצמית, וטשטוש תוכן חושפני ופרסומות לא צנועות.",
+        )
+
+        fun fromJson(o: JSONObject): Policy {
+            fun list(key: String): List<String> {
+                val arr = o.optJSONArray(key) ?: return emptyList()
+                return (0 until arr.length()).map { arr.getString(it) }.filter { it.isNotBlank() }
+            }
+            val cats = o.optJSONObject("categories") ?: JSONObject()
+            val categories = CATEGORY_LABELS.keys.associateWith { key ->
+                when (cats.optString(key, DEFAULT.action(key).name.lowercase())) {
+                    "block" -> Action.BLOCK
+                    "blur" -> Action.BLUR
+                    else -> Action.ALLOW
+                }
+            }
+            return Policy(
+                mode = o.optString("mode", "self"),
+                sensitivity = o.optString("sensitivity", "balanced"),
+                categories = categories,
+                blockedDomains = list("blocked_domains"),
+                allowedDomains = list("allowed_domains"),
+                blockedApps = list("blocked_apps"),
+                allowedApps = list("allowed_apps"),
+                blockedKeywords = list("blocked_keywords"),
+                blockMessageHe = o.optString("block_message_he", DEFAULT.blockMessageHe),
+                summaryHe = o.optString("summary_he", ""),
+            )
+        }
+    }
+}
+
+/** Shared storage between the settings screen and the accessibility service. */
+object PolicyStore {
+    const val PREFS = "veila"
+    private const val KEY_POLICY = "policy"
+    const val KEY_SENSITIVITY_OVERRIDE = "sensitivity_override"
+    const val KEY_PIN = "pin"
+    const val KEY_BLOCKED_COUNT = "blocked_count"
+
+    fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun load(ctx: Context): Policy {
+        val p = prefs(ctx)
+        val base = p.getString(KEY_POLICY, null)?.let {
+            runCatching { Policy.fromJson(JSONObject(it)) }.getOrNull()
+        } ?: Policy.DEFAULT
+        val override = p.getString(KEY_SENSITIVITY_OVERRIDE, null)
+        return if (override != null) base.copy(sensitivity = override) else base
+    }
+
+    fun save(ctx: Context, policy: Policy) {
+        prefs(ctx).edit()
+            .putString(KEY_POLICY, policy.toJson().toString())
+            .remove(KEY_SENSITIVITY_OVERRIDE)
+            .apply()
+    }
+
+    fun incrementBlocked(ctx: Context) {
+        val p = prefs(ctx)
+        p.edit().putInt(KEY_BLOCKED_COUNT, p.getInt(KEY_BLOCKED_COUNT, 0) + 1).apply()
+    }
+}

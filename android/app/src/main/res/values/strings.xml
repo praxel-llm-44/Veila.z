@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Veila</string>
+    <string name="a11y_description">Veila בודקת את מה שמופיע על המסך ומטשטשת בזמן אמת תוכן שבחרת לחסום. הבדיקה של תמונות נעשית בתוך הטלפון, בלי לשלוח אותן החוצה.</string>
+</resources>
