@@ -9,6 +9,35 @@ import org.json.JSONObject
  */
 enum class Action { BLOCK, BLUR, ALLOW }
 
+/**
+ * Bedtime: the phone is locked (except essential and always-allowed apps) between
+ * [start] and [end], minutes since midnight. [days] uses Calendar.DAY_OF_WEEK (1 = Sunday)
+ * and names the day the bedtime starts on, so Friday 22:00-07:00 also covers Saturday morning.
+ */
+data class Bedtime(
+    val enabled: Boolean = false,
+    val start: Int = 21 * 60,
+    val end: Int = 7 * 60,
+    val days: Set<Int> = (1..7).toSet(),
+) {
+    fun activeAt(dayOfWeek: Int, minuteOfDay: Int): Boolean {
+        if (!enabled || start == end) return false
+        if (start < end) return dayOfWeek in days && minuteOfDay >= start && minuteOfDay < end
+        val yesterday = if (dayOfWeek == 1) 7 else dayOfWeek - 1
+        return (dayOfWeek in days && minuteOfDay >= start) || (yesterday in days && minuteOfDay < end)
+    }
+
+    companion object {
+        fun fmt(min: Int) = "%02d:%02d".format(min / 60, min % 60)
+        fun parse(s: String, fallback: Int): Int {
+            val parts = s.split(":")
+            val h = parts.getOrNull(0)?.toIntOrNull() ?: return fallback
+            val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            return if (h in 0..23 && m in 0..59) h * 60 + m else fallback
+        }
+    }
+}
+
 data class Policy(
     val mode: String,
     val sensitivity: String,
@@ -22,6 +51,13 @@ data class Policy(
     val summaryHe: String,
     /** Built-in category words are blocked only inside ads unless this is on. */
     val textEverywhere: Boolean = false,
+    val bedtime: Bedtime = Bedtime(),
+    /** Total screen time per day in minutes, 0 = no limit. */
+    val dailyLimitMin: Int = 0,
+    /** App label -> minutes per day. */
+    val appLimits: Map<String, Int> = emptyMap(),
+    /** Apps that stay open during bedtime and after the time is up. */
+    val alwaysAllowedApps: List<String> = emptyList(),
 ) {
     fun action(category: String): Action = categories[category] ?: Action.ALLOW
     fun hides(category: String): Boolean = action(category) != Action.ALLOW
@@ -44,6 +80,15 @@ data class Policy(
         put("block_message_he", blockMessageHe)
         put("summary_he", summaryHe)
         put("text_everywhere", textEverywhere)
+        put("bedtime", JSONObject().apply {
+            put("enabled", bedtime.enabled)
+            put("start", Bedtime.fmt(bedtime.start))
+            put("end", Bedtime.fmt(bedtime.end))
+            put("days", JSONArray(bedtime.days.sorted()))
+        })
+        put("daily_limit_min", dailyLimitMin)
+        put("app_limits", JSONObject().apply { appLimits.forEach { (k, v) -> put(k, v) } })
+        put("always_allowed_apps", JSONArray(alwaysAllowedApps))
     }
 
     companion object {
@@ -115,6 +160,21 @@ data class Policy(
                 blockMessageHe = o.optString("block_message_he", DEFAULT.blockMessageHe),
                 summaryHe = o.optString("summary_he", ""),
                 textEverywhere = o.optBoolean("text_everywhere", false),
+                bedtime = o.optJSONObject("bedtime")?.let { b ->
+                    val days = b.optJSONArray("days")
+                    Bedtime(
+                        enabled = b.optBoolean("enabled", false),
+                        start = Bedtime.parse(b.optString("start"), 21 * 60),
+                        end = Bedtime.parse(b.optString("end"), 7 * 60),
+                        days = if (days == null) (1..7).toSet()
+                        else (0 until days.length()).map { days.optInt(it) }.filter { it in 1..7 }.toSet(),
+                    )
+                } ?: Bedtime(),
+                dailyLimitMin = o.optInt("daily_limit_min", 0).coerceIn(0, 24 * 60),
+                appLimits = o.optJSONObject("app_limits")?.let { m ->
+                    m.keys().asSequence().associateWith { m.optInt(it, 0) }.filter { it.key.isNotBlank() && it.value > 0 }
+                } ?: emptyMap(),
+                alwaysAllowedApps = list("always_allowed_apps"),
             )
         }
     }
@@ -123,13 +183,22 @@ data class Policy(
 /** Shared storage between the settings screen and the accessibility service. */
 object PolicyStore {
     const val PREFS = "veila"
-    private const val KEY_POLICY = "policy"
+    const val KEY_POLICY = "policy"
     const val KEY_PIN = "pin"
     const val KEY_BLOCKED_COUNT = "blocked_count"
     /** 0..100: how strongly hidden content is blurred (100 = fully opaque). */
     const val KEY_BLUR = "blur_strength"
     /** 0..3: battery saver, normal, fast, maximum. */
     const val KEY_SPEED = "speed"
+
+    /** Parent-controlled device: pairing and the last values received from the parent. */
+    const val KEY_DEVICE_TOKEN = "device_token"
+    const val KEY_DEVICE_NAME = "device_name"
+    const val KEY_LOCK_UNTIL = "lock_until"
+    const val KEY_LAST_SYNC = "last_sync"
+    const val KEY_REMOTE_VERSION = "remote_version"
+
+    fun isManaged(ctx: Context) = !prefs(ctx).getString(KEY_DEVICE_TOKEN, null).isNullOrEmpty()
 
     fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 

@@ -19,6 +19,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               Veila
             </Link>
             <div className="nav-links">
+              <a href="/parent">לוח הורים</a>
               <a href="/veila.apk" download>הורדה לאנדרואיד</a>
               <Link href="/demo">הדגמת חסימה</Link>
             </div>

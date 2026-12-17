@@ -55,6 +55,18 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshStatus()
+        // A managed phone fetches the parent's latest settings whenever the screen opens.
+        if (PolicyStore.isManaged(this)) {
+            val before = PolicyStore.prefs(this).getInt(PolicyStore.KEY_REMOTE_VERSION, 0)
+            Thread {
+                val ok = runCatching { RemoteSync.sync(this) }.isSuccess
+                runOnUiThread {
+                    if (isFinishing) return@runOnUiThread
+                    val after = PolicyStore.prefs(this).getInt(PolicyStore.KEY_REMOTE_VERSION, 0)
+                    if (!PolicyStore.isManaged(this) || (ok && after != before)) build()
+                }
+            }.start()
+        }
     }
 
     override fun onPause() {
@@ -68,8 +80,10 @@ class MainActivity : Activity() {
         root.addView(header())
 
         root.addView(statusCard())
+        root.addView(parentCard())
         root.addView(presetCard(p))
         root.addView(categoriesCard(p))
+        root.addView(timeCard(p))
         root.addView(wordsCard())
         root.addView(sitesCard())
         root.addView(appsCard())
@@ -132,7 +146,225 @@ class MainActivity : Activity() {
                 "2. אם המתג אפור (\"הגדרה מוגבלת\"): פתח את פרטי האפליקציה ← ⋮ למעלה ← \"אפשר הגדרות מוגבלות\", וחזור לשלב 1."
         }
         enableButton.visibility = if (on) View.GONE else View.VISIBLE
-        counter.text = "תכנים שהוסתרו עד עכשיו: ${PolicyStore.prefs(this).getInt(PolicyStore.KEY_BLOCKED_COUNT, 0)}"
+        counter.text = "תכנים שהוסתרו עד עכשיו: ${PolicyStore.prefs(this).getInt(PolicyStore.KEY_BLOCKED_COUNT, 0)}" +
+            "\nזמן מסך היום: ${minutesText(UsageTracker.total(this, setOf(packageName, "com.android.systemui")) / 60)}"
+    }
+
+    // ---------------------------------------------------------------- parent connection
+
+    private fun parentCard() = card().apply {
+        val prefs = PolicyStore.prefs(this@MainActivity)
+        addView(title("👨‍👩‍👧 שליטת הורים מרחוק", 18f))
+        if (!PolicyStore.isManaged(this@MainActivity)) {
+            addView(body("ההורה פותח באתר של Veila (בטלפון או במחשב) את \"לוח ההורים\", לוחץ \"הוסף מכשיר\" ומקבל קוד. מקלידים את הקוד כאן, ומאותו רגע ההורה קובע מרחוק את כל ההגדרות, השעות והמגבלות, ורואה את זמן המסך."))
+            addView(button("חבר את המכשיר הזה להורה") { askPairCode() })
+            addView(body("נשלחים רק הגדרות וזמני שימוש. תמונות ותוכן המסך נבדקים בטלפון ולא נשלחים לשום מקום.", size = 12f))
+        } else {
+            val last = prefs.getLong(PolicyStore.KEY_LAST_SYNC, 0)
+            val ago = if (last == 0L) "עוד לא" else "לפני ${minutesText(((System.currentTimeMillis() - last) / 60_000).toInt())}"
+            addView(body("● המכשיר \"${prefs.getString(PolicyStore.KEY_DEVICE_NAME, "")}\" מנוהל על ידי ההורה. ההגדרות כאן לקריאה בלבד.", Ui.LIME))
+            addView(body("סנכרון אחרון: $ago. הגדרות חדשות מגיעות תוך כמה דקות.", size = 13f))
+            addView(button("סנכרן עכשיו", primary = false) {
+                Thread {
+                    val r = runCatching { RemoteSync.sync(this@MainActivity) }
+                    runOnUiThread {
+                        Toast.makeText(this@MainActivity, if (r.isSuccess) "עודכן" else "אין חיבור: ${r.exceptionOrNull()?.message}", Toast.LENGTH_SHORT).show()
+                        build()
+                    }
+                }.start()
+            })
+            addView(button("נתק מההורה", primary = false) {
+                pinCheck {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("לנתק את המכשיר?")
+                        .setMessage("ההגדרות הנוכחיות יישארו, אבל ההורה לא יוכל לשנות אותן מרחוק.")
+                        .setPositiveButton("נתק") { _, _ -> RemoteSync.unpairLocally(this@MainActivity); build() }
+                        .setNegativeButton("ביטול", null)
+                        .show()
+                }
+            })
+        }
+    }
+
+    private fun askPairCode() {
+        val code = input("הקוד מלוח ההורים, למשל K7M2Q9TX").apply { isAllCaps = true }
+        val name = input("שם המכשיר, למשל: הטלפון של נועה").apply { setText(android.os.Build.MODEL) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(code)
+            addView(View(this@MainActivity), LinearLayout.LayoutParams(1, dp(8)))
+            addView(name)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("חיבור להורה")
+            .setView(box)
+            .setPositiveButton("חבר") { _, _ ->
+                val c = code.text.toString().replace("-", "").replace(" ", "")
+                val n = name.text.toString().trim().ifEmpty { android.os.Build.MODEL }
+                Toast.makeText(this, "מתחבר…", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val r = runCatching { RemoteSync.pair(this, c, n) }
+                    runOnUiThread {
+                        Toast.makeText(this, if (r.isSuccess) "מחובר! ההורה מנהל עכשיו את המכשיר" else "לא הצליח: ${r.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
+                        build()
+                    }
+                }.start()
+            }
+            .setNegativeButton("ביטול", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------------- screen time
+
+    private fun timeCard(p: Policy) = card().apply {
+        addView(title("⏰ זמן מסך ושעות", 18f))
+        addView(body("שיחות טלפון, מסך הבית ואפליקציות ש\"תמיד מותרות\" עובדים תמיד."))
+
+        // Bedtime
+        val bt = p.bedtime
+        addView(android.widget.Switch(this@MainActivity).apply {
+            text = "🌙 זמן מנוחה (המכשיר נעול בשעות האלה)"
+            setTextColor(Ui.TEXT)
+            textSize = 15f
+            isChecked = bt.enabled
+            setPadding(0, dp(10), 0, dp(4))
+            setOnCheckedChangeListener { _, on ->
+                guarded { PolicyStore.update(this@MainActivity) { it.copy(bedtime = it.bedtime.copy(enabled = on)) } }
+            }
+        })
+        val times = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        fun timeButton(label: String, minutes: Int, set: (Bedtime, Int) -> Bedtime) =
+            button("$label ${Bedtime.fmt(minutes)}", primary = false) {
+                guarded {
+                    android.app.TimePickerDialog(this@MainActivity, { _, h, m ->
+                        PolicyStore.update(this@MainActivity) { it.copy(bedtime = set(it.bedtime, h * 60 + m)) }
+                        build()
+                    }, minutes / 60, minutes % 60, true).show()
+                }
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } }
+        times.addView(timeButton("מ-", bt.start) { b, v -> b.copy(start = v) })
+        times.addView(timeButton("עד", bt.end) { b, v -> b.copy(end = v) })
+        addView(times)
+        val dayNames = listOf("א", "ב", "ג", "ד", "ה", "ו", "ש")
+        val days = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        dayNames.forEachIndexed { i, n ->
+            val day = i + 1
+            val on = day in bt.days
+            days.addView(TextView(this@MainActivity).apply {
+                text = n
+                gravity = Gravity.CENTER
+                textSize = 14f
+                setTextColor(if (on) Color.rgb(11, 15, 5) else Ui.MUTED)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (on) Ui.LIME else Color.rgb(24, 28, 31))
+                }
+                setOnClickListener {
+                    guarded {
+                        PolicyStore.update(this@MainActivity) {
+                            val d = if (day in it.bedtime.days) it.bedtime.days - day else it.bedtime.days + day
+                            it.copy(bedtime = it.bedtime.copy(days = d))
+                        }
+                        build()
+                    }
+                }
+            }, LinearLayout.LayoutParams(0, dp(38), 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) })
+        }
+        addView(days)
+        addView(body("הימים שבהם זמן המנוחה מתחיל (למשל ש׳ 22:00 עד 07:00 כולל גם את בוקר יום א׳).", size = 12f))
+
+        // Daily limit
+        addView(body("מגבלה יומית לכל המכשיר", Ui.TEXT).apply { setPadding(0, dp(14), 0, dp(2)) })
+        val limits = listOf(0, 30, 60, 90, 120, 180, 240)
+        addView(segmented(limits.map { it to if (it == 0) "ללא" else shortMinutes(it) },
+            p.dailyLimitMin.takeIf { it in limits } ?: 0, stretch = true) { chosen ->
+            guarded { PolicyStore.update(this@MainActivity) { it.copy(dailyLimitMin = chosen) } }
+        })
+
+        // Per-app limits
+        addView(body("מגבלה לאפליקציה", Ui.TEXT).apply { setPadding(0, dp(14), 0, dp(2)) })
+        val appLimitsBox = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+        fun refreshLimits() {
+            appLimitsBox.removeAllViews()
+            val cur = PolicyStore.load(this@MainActivity).appLimits
+            if (cur.isEmpty()) appLimitsBox.addView(body("אין מגבלות לאפליקציות.", size = 13f))
+            cur.forEach { (app, min) ->
+                appLimitsBox.addView(itemRow("$app · ${minutesText(min)} ביום") {
+                    guarded {
+                        PolicyStore.update(this@MainActivity) { it.copy(appLimits = it.appLimits - app) }
+                        refreshLimits()
+                    }
+                })
+            }
+        }
+        refreshLimits()
+        addView(button("➕ הוסף מגבלה לאפליקציה", primary = false) {
+            guarded {
+                pickOneApp { app ->
+                    val options = listOf(15, 30, 45, 60, 90, 120, 180)
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("כמה זמן ביום ל-$app?")
+                        .setItems(options.map(::minutesText).toTypedArray()) { _, i ->
+                            PolicyStore.update(this@MainActivity) { it.copy(appLimits = it.appLimits + (app to options[i])) }
+                            refreshLimits()
+                        }
+                        .show()
+                }
+            }
+        })
+        addView(appLimitsBox)
+
+        // Always allowed
+        addView(body("תמיד מותרות (גם בזמן מנוחה ואחרי שנגמר הזמן)", Ui.TEXT).apply { setPadding(0, dp(14), 0, dp(2)) })
+        val allowed = itemsView(
+            emptyText = "רק שיחות ומסך הבית.",
+            get = { it.alwaysAllowedApps },
+            set = { pol, list -> pol.copy(alwaysAllowedApps = list) },
+        )
+        addView(button("➕ הוסף אפליקציה מותרת", primary = false) {
+            guarded {
+                pickOneApp { app ->
+                    PolicyStore.update(this@MainActivity) {
+                        if (it.alwaysAllowedApps.any { a -> a.equals(app, true) }) it
+                        else it.copy(alwaysAllowedApps = it.alwaysAllowedApps + app)
+                    }
+                    allowed.second()
+                }
+            }
+        })
+        addView(allowed.first)
+
+        // Today's usage
+        val usage = UsageTracker.snapshot(this@MainActivity)
+            .filterKeys { it != packageName && it != "com.android.systemui" }
+            .entries.sortedByDescending { it.value }.take(5)
+        if (usage.isNotEmpty()) {
+            addView(body("השימוש היום", Ui.TEXT).apply { setPadding(0, dp(14), 0, dp(2)) })
+            usage.forEach { (pkg, secs) -> addView(body("${appName(pkg)}: ${minutesText(secs / 60)}", size = 13f)) }
+        }
+    }
+
+    private fun appName(pkg: String) = runCatching {
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+    }.getOrDefault(pkg)
+
+    private fun launcherApps(): List<String> {
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return packageManager.queryIntentActivities(launcher, 0)
+            .filter { it.activityInfo.packageName != packageName }
+            .map { it.loadLabel(packageManager).toString() }
+            .distinct()
+            .sortedBy { it.lowercase() }
+    }
+
+    private fun pickOneApp(done: (String) -> Unit) {
+        val apps = launcherApps()
+        AlertDialog.Builder(this)
+            .setTitle("בחר אפליקציה")
+            .setItems(apps.toTypedArray()) { _, i -> done(apps[i]) }
+            .setNegativeButton("ביטול", null)
+            .show()
     }
 
     // ---------------------------------------------------------------- quick setup
@@ -196,7 +428,7 @@ class MainActivity : Activity() {
             })
             addView(row)
         }
-        addView(body("🖼 = מזוהה גם בתמונות. שאר הסוגים מזוהים לפי מילים, ורק בתוך פרסומות (ליד \"ממומן\" / \"Sponsored\").", size = 12f))
+        addView(body("🖼 = מזוהה גם בתמונות ובסרטונים (עירום, תוכן חושפני, נשק, אלכוהול, מכונות מזל). כל השאר מזוהה לפי מילים, ורק בתוך פרסומות (ליד \"ממומן\" / \"Sponsored\").", size = 12f))
         addView(android.widget.Switch(this@MainActivity).apply {
             text = "חסום מילים גם מחוץ לפרסומות (מחמיר, לילדים)"
             setTextColor(Ui.TEXT)
@@ -423,41 +655,50 @@ class MainActivity : Activity() {
             val items = get(PolicyStore.load(this))
             if (items.isEmpty()) box.addView(body(emptyText, size = 13f))
             items.forEach { item ->
-                box.addView(LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(14), dp(4), dp(4), dp(4))
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(12).toFloat()
-                        setColor(Color.rgb(24, 28, 31))
+                box.addView(itemRow(item) {
+                    guarded {
+                        PolicyStore.update(this) { p -> set(p, get(p).filterNot { it == item }) }
+                        refresh()
                     }
-                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(3), 0, dp(3)) }
-                    addView(TextView(this@MainActivity).apply {
-                        text = item
-                        textSize = 15f
-                        setTextColor(Ui.TEXT)
-                    }, LinearLayout.LayoutParams(0, -2, 1f))
-                    addView(TextView(this@MainActivity).apply {
-                        text = "✕"
-                        textSize = 18f
-                        setTextColor(Ui.RED)
-                        gravity = Gravity.CENTER
-                        contentDescription = "מחק את $item"
-                        setOnClickListener {
-                            guarded {
-                                PolicyStore.update(this@MainActivity) { p ->
-                                    set(p, get(p).filterNot { it == item })
-                                }
-                                refresh()
-                            }
-                        }
-                    }, LinearLayout.LayoutParams(dp(44), dp(40)))
                 })
             }
         }
         refresh()
         return box to refresh
     }
+
+    /** One list row: the text and a red ✕ that calls [onDelete]. */
+    private fun itemRow(text: String, onDelete: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(14), dp(4), dp(4), dp(4))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(Color.rgb(24, 28, 31))
+        }
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(3), 0, dp(3)) }
+        addView(TextView(this@MainActivity).apply {
+            this.text = text
+            textSize = 15f
+            setTextColor(Ui.TEXT)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(TextView(this@MainActivity).apply {
+            this.text = "✕"
+            textSize = 18f
+            setTextColor(Ui.RED)
+            gravity = Gravity.CENTER
+            contentDescription = "מחק"
+            setOnClickListener { onDelete() }
+        }, LinearLayout.LayoutParams(dp(44), dp(40)))
+    }
+
+    private fun minutesText(min: Int) = when {
+        min < 60 -> "$min דק׳"
+        min % 60 == 0 -> if (min == 60) "שעה" else if (min == 120) "שעתיים" else "${min / 60} שעות"
+        else -> "${min / 60}:${"%02d".format(min % 60)} שע׳"
+    }
+
+    private fun shortMinutes(min: Int) = if (min < 60) "${min}ד׳" else if (min % 60 == 0) "${min / 60}ש׳" else "${min / 60}.5ש׳"
 
     private fun pickApps(done: () -> Unit) {
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -607,6 +848,16 @@ class MainActivity : Activity() {
 
     /** Runs [action] if no PIN is set or the right PIN is entered (once per visit). */
     private fun guarded(onDenied: () -> Unit = { build() }, action: () -> Unit) {
+        if (PolicyStore.isManaged(this)) {
+            Toast.makeText(this, "ההגדרות מנוהלות מהטלפון או המחשב של ההורה", Toast.LENGTH_LONG).show()
+            onDenied()
+            return
+        }
+        pinCheck(onDenied, action)
+    }
+
+    /** Asks for the parent PIN if one is set (once per visit). */
+    private fun pinCheck(onDenied: () -> Unit = { build() }, action: () -> Unit) {
         if (!hasPin() || unlocked) { action(); return }
         val pin = PolicyStore.prefs(this).getString(PolicyStore.KEY_PIN, null)
         val field = pinField()
@@ -641,7 +892,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
-        private val IMAGE_CATEGORIES = setOf("nudity", "sexual_suggestive", "immodest_ads")
+        private val IMAGE_CATEGORIES = VeilaAccessibilityService.IMAGE_CATEGORIES
         private const val PARENT_MESSAGE = "התוכן הוסתר כי הוריך הגבילו תוכן זה"
 
         /** Quick-setup presets: key, label, how they change the rules (lists stay as they are). */

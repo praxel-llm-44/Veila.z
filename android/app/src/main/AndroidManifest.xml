@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- No INTERNET permission: everything runs on the phone. -->
+    <!-- Internet is used only when a parent connects this phone (settings and screen time).
+         Images and screen content are checked on the phone and never sent anywhere. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />

@@ -1,6 +1,7 @@
 package app.veila
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -8,6 +9,7 @@ import android.graphics.Rect
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
@@ -15,6 +17,11 @@ import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.telecom.TelecomManager
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
@@ -32,6 +39,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
     private lateinit var overlay: VeilOverlay
     private var classifier: NsfwClassifier? = null
+    private var objects: ObjectClassifier? = null
     private lateinit var policy: Policy
 
     private val main = Handler(Looper.getMainLooper())
@@ -62,13 +70,20 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             classifier = runCatching { NsfwClassifier(this) }
                 .onFailure { Log.e(TAG, "model failed to load", it) }
                 .getOrNull()
+            objects = runCatching { ObjectClassifier(this) }
+                .onFailure { Log.e(TAG, "object model failed to load", it) }
+                .getOrNull()
         }
         running = true
         schedulePeriodic()
+        lastTick = SystemClock.uptimeMillis()
+        tick()
+        scheduleSync(5_000)
     }
 
     override fun onSharedPreferenceChanged(prefs: SharedPreferences?, key: String?) {
-        if (key == PolicyStore.KEY_BLOCKED_COUNT) return
+        if (key == PolicyStore.KEY_LOCK_UNTIL) { requestScan(0); return }
+        if (key != PolicyStore.KEY_POLICY && key != PolicyStore.KEY_BLUR && key != PolicyStore.KEY_SPEED) return
         policy = PolicyStore.load(this)
         speed = speedFor(PolicyStore.speed(this))
         verdictCache.evictAll()
@@ -104,7 +119,8 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         PolicyStore.prefs(this).unregisterOnSharedPreferenceChangeListener(this)
         main.removeCallbacksAndMessages(null)
         if (::overlay.isInitialized) overlay.clear()
-        worker.post { classifier?.close() }
+        UsageTracker.save(this)
+        worker.post { classifier?.close(); objects?.close() }
         workerThread.quitSafely()
         screenshotExecutor.shutdown()
         super.onDestroy()
@@ -129,6 +145,78 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
                 schedulePeriodic()
             }
         }, speed.periodicMs)
+    }
+
+    // ---------------------------------------------------------------- screen time & parent sync
+
+    private var lastTick = 0L
+    private val power by lazy { getSystemService(PowerManager::class.java) }
+
+    /** Every 10 s: count screen time for the app in front. */
+    private fun tick() {
+        main.postDelayed({
+            if (!running) return@postDelayed
+            val now = SystemClock.uptimeMillis()
+            val secs = ((now - lastTick) / 1000).toInt().coerceIn(0, 20)
+            lastTick = now
+            val pkg = foregroundPackage
+            if (power.isInteractive && pkg != null && pkg !in uncounted) UsageTracker.add(this, pkg, secs)
+            tick()
+        }, 10_000)
+    }
+
+    /** Paired with a parent: fetch new settings and send screen time every few minutes. */
+    private fun scheduleSync(delayMs: Long) {
+        worker.postDelayed({
+            if (!running) return@postDelayed
+            if (PolicyStore.isManaged(this)) {
+                runCatching { RemoteSync.sync(this) }.onFailure { Log.w(TAG, "sync failed", it) }
+            }
+            scheduleSync(SYNC_INTERVAL_MS)
+        }, delayMs)
+    }
+
+    /** Home screens and system UI: not counted as screen time and never locked. */
+    private val uncounted: Set<String> by lazy {
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        packageManager.queryIntentActivities(home, 0).map { it.activityInfo.packageName }.toSet() +
+            setOf(packageName, "com.android.systemui")
+    }
+
+    /** Apps that always stay open: calls and emergency, home screen, and what the parent allowed. */
+    private fun isEssential(pkg: String, p: Policy): Boolean {
+        if (pkg in uncounted || pkg in CALL_APPS) return true
+        if (pkg == runCatching { getSystemService(TelecomManager::class.java).defaultDialerPackage }.getOrNull()) return true
+        // In self mode Settings stays open, so nobody can lock themselves out of their own phone.
+        if (p.mode != "parent" && pkg == "com.android.settings") return true
+        val label = appLabel(pkg)
+        return p.alwaysAllowedApps.any { it.equals(label, true) || it.equals(pkg, true) }
+    }
+
+    /** Lock now, bedtime, daily limit, per-app limit. Returns (kind, message) when the app must close. */
+    private fun timeGate(pkg: String, p: Policy): Pair<String, String>? {
+        if (isEssential(pkg, p)) return null
+        val now = System.currentTimeMillis()
+        val lockUntil = PolicyStore.prefs(this).getLong(PolicyStore.KEY_LOCK_UNTIL, 0)
+        if (lockUntil > now) {
+            val until = SimpleDateFormat("HH:mm", Locale.US).format(Date(lockUntil))
+            return "lock" to "🔒 ההורה נעל את המכשיר עד $until"
+        }
+        val cal = Calendar.getInstance()
+        val minute = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        if (p.bedtime.activeAt(cal.get(Calendar.DAY_OF_WEEK), minute)) {
+            return "bedtime" to "🌙 זמן מנוחה. אפשר להמשיך ב-${Bedtime.fmt(p.bedtime.end)}"
+        }
+        if (p.dailyLimitMin > 0 && UsageTracker.total(this, uncounted) >= p.dailyLimitMin * 60) {
+            return "daily" to "⏰ זמן המסך להיום נגמר. נתראה מחר!"
+        }
+        val label = appLabel(pkg)
+        p.appLimits.entries.firstOrNull { it.key.equals(label, true) || it.key.equals(pkg, true) }?.let { (name, min) ->
+            if (UsageTracker.secondsFor(this, pkg) >= min * 60) {
+                return "applimit" to "⏰ הזמן היומי ל-$name נגמר ($min דקות). נתראה מחר!"
+            }
+        }
+        return null
     }
 
     // ---------------------------------------------------------------- scanning
@@ -156,13 +244,18 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
         val p = policy
 
-        // App-level block.
-        if (pkg != null && isBlockedApp(pkg, p)) {
-            fullScreenVeil("app", " (${appLabel(pkg)})", p)
-            return
-        } else {
-            overlay.remove("full:app")
+        // Whole-app gates: time limits, parent lock, blocked apps.
+        if (pkg != null) {
+            timeGate(pkg, p)?.let { (kind, message) ->
+                fullScreenVeil(kind, message)
+                return
+            }
+            if (isBlockedApp(pkg, p)) {
+                fullScreenVeil("app", "${appLabel(pkg)} חסומה במכשיר הזה")
+                return
+            }
         }
+        overlay.removeWhere { key, _ -> key.startsWith("full:") && key != "full:domain" }
 
         val appWindows = windows.filter {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
@@ -197,7 +290,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         }
 
         blockedDomain?.let {
-            fullScreenVeil("domain", " ($it)", p)
+            fullScreenVeil("domain", "האתר $it חסום במכשיר הזה")
             return
         }
         overlay.remove("full:domain")
@@ -205,16 +298,15 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         // Drop veils whose content is gone (navigated away, list re-laid out, ...).
         val live = textHits.map { it.first } + imageNodes.map { it.rect } +
             (if (imageNodes.isEmpty()) listOf(screenRect()) else emptyList())
-        overlay.removeWhere { key, veil ->
-            key.startsWith("r:") && live.none { sameRegion(it, veil.rect) }
+        overlay.removeWhere { key, rect ->
+            key.startsWith("r:") && live.none { sameRegion(it, rect) }
         }
 
         for ((r, cat) in textHits) {
-            overlay.show("r:t:${r.flattenToString()}", r, cat, "", p.blockMessageHe, null)
+            overlay.showText("r:t:${r.flattenToString()}", r, cat, sampleBackground(r))
         }
 
-        val needImages = p.hides("nudity") || p.hides("sexual_suggestive") || p.hides("immodest_ads")
-        if (!needImages || classifier == null) return
+        if (IMAGE_CATEGORIES.none(p::hides) || classifier == null) return
 
         val wait = SCREENSHOT_INTERVAL_MS - (SystemClock.uptimeMillis() - lastScreenshotAt)
         if (wait > 0) { requestScan(wait); return }
@@ -229,6 +321,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
                 result.hardwareBuffer.close()
                 if (shot == null) { scanning = false; return }
                 main.post {
+                    rememberShot(shot)
                     val veiled = overlay.activeRects
                     worker.post { classifyImages(shot, imageNodes, veiled, p) }
                 }
@@ -280,13 +373,11 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             val hash = dHash(crop)
             val cached = verdictCache.get(hash)
             val category: String
-            var detail = ""
+            val detail = ""
             if (cached != null) {
                 category = cached
             } else {
-                val s = c.classify(crop)
-                category = decide(s, t.isAd, p)
-                detail = " · ${(maxOf(s.explicit, s.sexy) * 100).toInt()}%"
+                category = decide(c.classify(crop), t.isAd, p).ifEmpty { decideObjects(crop, t, screen, p) }
                 verdictCache.put(hash, category)
             }
             crop.recycle()
@@ -296,7 +387,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
         main.post {
             for ((r, cat, detail) in decisions) {
-                overlay.show("r:i:${r.flattenToString()}", r, cat, detail, p.blockMessageHe, shot)
+                overlay.show("r:i:${r.flattenToString()}", r, cat, p.blockMessageHe, shot)
             }
             scanning = false
         }
@@ -317,6 +408,76 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             if (p.hides("nudity") && s.explicit >= explicitT * 0.8f) return "nudity"
         }
         return ""
+    }
+
+    /**
+     * Weapons, alcohol, slot machines and swimwear/underwear. Big regions (video, full screen)
+     * are also checked on their centre square, where the subject usually is.
+     */
+    private fun decideObjects(crop: Bitmap, t: ImageCandidate, screen: Rect, p: Policy): String {
+        val o = objects ?: return ""
+        if (OBJECT_CATEGORIES.none(p::hides)) return ""
+        val views = mutableListOf(crop)
+        val big = t.rect.width() * t.rect.height() >= screen.width() * screen.height() / 4
+        if (big && crop.width > 64 && crop.height > 64) {
+            val side = minOf(crop.width, crop.height)
+            views += Bitmap.createBitmap(crop, (crop.width - side) / 2, (crop.height - side) / 2, side, side)
+        }
+        val level = when (p.sensitivity) { "strict" -> 0; "relaxed" -> 2; else -> 1 }
+        var result = ""
+        for (v in views) {
+            val s = o.classify(v)
+            result = when {
+                p.hides("weapons") && s.weapons >= WEAPON_T[level] -> "weapons"
+                p.hides("drugs_alcohol") && s.alcohol >= ALCOHOL_T[level] -> "drugs_alcohol"
+                p.hides("gambling") && s.gambling >= GAMBLING_T[level] -> "gambling"
+                s.swimwear >= SWIM_T[level] && t.isAd && p.hides("immodest_ads") -> "immodest_ads"
+                s.swimwear >= SWIM_T[level] && p.hides("sexual_suggestive") -> "sexual_suggestive"
+                else -> ""
+            }
+            if (result.isNotEmpty()) break
+        }
+        views.drop(1).forEach(Bitmap::recycle)
+        return result
+    }
+
+    // ---------------------------------------------------------------- text veil colours
+
+    /** A small copy of the last screenshot, to colour text veils like the page behind them. */
+    private var lastShot: Bitmap? = null
+    private var lastShotAt = 0L
+    private var lastShotPkg: String? = null
+
+    private fun rememberShot(shot: Bitmap) {
+        lastShot?.recycle()
+        lastShot = Bitmap.createScaledBitmap(shot, maxOf(1, shot.width / SHOT_SCALE), maxOf(1, shot.height / SHOT_SCALE), false)
+        lastShotAt = SystemClock.uptimeMillis()
+        lastShotPkg = foregroundPackage
+        // Text veils drawn before this screenshot get the page's real colour now.
+        overlay.recolorText { r -> sampleBackground(r) }
+    }
+
+    /**
+     * The page colour right around [r] (just outside it, so our own veil is never sampled).
+     * Falls back to the system light/dark surface colour.
+     */
+    private fun sampleBackground(r: Rect): Int? {
+        val shot = lastShot
+        if (shot == null || SystemClock.uptimeMillis() - lastShotAt > 4000 || lastShotPkg != foregroundPackage) return null
+        val pts = listOf(
+            r.left - 3 to r.centerY(), r.right + 3 to r.centerY(),
+            r.centerX() to r.top - 3, r.centerX() to r.bottom + 3,
+            r.left - 3 to r.top - 3, r.right + 3 to r.bottom + 3,
+        )
+        val colors = pts.mapNotNull { (x, y) ->
+            val sx = x / SHOT_SCALE
+            val sy = y / SHOT_SCALE
+            if (sx in 0 until shot.width && sy in 0 until shot.height) shot.getPixel(sx, sy) else null
+        }
+        if (colors.isEmpty()) return null
+        // The most common colour wins (the page background), ignoring neighbouring text or images.
+        return colors.groupingBy { it and 0xF0F0F0 }.eachCount().maxBy { it.value }.key
+            .let { key -> colors.first { (it and 0xF0F0F0) == key } } or (0xFF shl 24)
     }
 
     // ---------------------------------------------------------------- tree helpers
@@ -396,10 +557,10 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     private fun screenRect(): Rect =
         Rect(getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds)
 
-    private fun fullScreenVeil(kind: String, detail: String, p: Policy) {
+    private fun fullScreenVeil(kind: String, message: String) {
         val r = screenRect()
-        overlay.removeWhere { key, _ -> key.startsWith("r:") }
-        overlay.show("full:$kind", r, kind, detail, p.blockMessageHe, null, fullScreen = true)
+        overlay.removeWhere { key, _ -> key.startsWith("r:") || (key.startsWith("full:") && key != "full:$kind") }
+        overlay.showFull("full:$kind", r, kind, message)
     }
 
     // ---------------------------------------------------------------- image helpers
@@ -437,6 +598,23 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         /** A text match never veils more than this share of the screen. */
         private const val MAX_TEXT_VEIL_SHARE = 0.25f
         private const val SCREENSHOT_INTERVAL_MS = 340L // Android allows ~3 screenshots per second
+        private const val SYNC_INTERVAL_MS = 3 * 60_000L
+        private const val SHOT_SCALE = 4
+
+        private val OBJECT_CATEGORIES = listOf("weapons", "drugs_alcohol", "gambling", "sexual_suggestive", "immodest_ads")
+        val IMAGE_CATEGORIES = setOf("nudity", "sexual_suggestive", "immodest_ads", "weapons", "drugs_alcohol", "gambling")
+
+        // Thresholds per sensitivity (strict, balanced, relaxed), tuned on test photos.
+        private val WEAPON_T = floatArrayOf(0.25f, 0.35f, 0.5f)
+        private val ALCOHOL_T = floatArrayOf(0.3f, 0.45f, 0.6f)
+        private val GAMBLING_T = floatArrayOf(0.4f, 0.55f, 0.7f)
+        private val SWIM_T = floatArrayOf(0.3f, 0.45f, 0.6f)
+
+        private val CALL_APPS = setOf(
+            "com.android.server.telecom", "com.android.incallui", "com.samsung.android.incallui",
+            "com.google.android.dialer", "com.samsung.android.dialer", "com.android.dialer",
+            "com.android.emergency", "com.samsung.android.emergency", "com.google.android.apps.safetyhub",
+        )
 
         private fun speedFor(level: Int) = when (level) {
             0 -> Speed(debounceMs = 350, periodicMs = 4000, maxImages = 4)   // battery saver
