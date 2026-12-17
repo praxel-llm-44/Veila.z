@@ -45,6 +45,13 @@ class TestActivity : Activity() {
         text.addView(body("שורת בדיקה: ${Keywords.TEST_TRIGGER}", Ui.TEXT, 18f).apply {
             setPadding(0, 40, 0, 40)
         })
+        val word = PolicyStore.load(this).blockedKeywords.firstOrNull()
+        text.addView(body(
+            if (word != null) "השורה הבאה מכילה את המילה הראשונה ברשימה שלך, וגם היא אמורה להיות מכוסה:" else "הוסף מילה ב\"מילים חסומות\" כדי לבדוק גם אותה כאן.",
+        ))
+        if (word != null) text.addView(body("בדיקת מילה: $word", Ui.TEXT, 18f).apply { setPadding(0, 40, 0, 40) })
+        text.addView(body("ובשורה הזאת שום דבר לא אמור להיות מכוסה, כי מילים מובנות נחסמות רק בפרסומות (אלא אם הדלקת \"חסום מילים גם מחוץ לפרסומות\"):"))
+        text.addView(body("חיפוש: קזינו", Ui.TEXT, 18f).apply { setPadding(0, 40, 0, 40) })
         root.addView(text)
 
         val model = card()

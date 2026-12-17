@@ -16,6 +16,7 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -29,6 +30,7 @@ import app.veila.Ui.button
 import app.veila.Ui.card
 import app.veila.Ui.column
 import app.veila.Ui.dp
+import app.veila.Ui.input
 import app.veila.Ui.title
 
 /**
@@ -63,15 +65,17 @@ class MainActivity : Activity() {
     private fun build() {
         val p = PolicyStore.load(this)
         val root = column()
-        root.addView(title("Veila"))
-        root.addView(body("מה שלא רצית לראות, פשוט לא מופיע."))
+        root.addView(header())
 
         root.addView(statusCard())
+        root.addView(presetCard(p))
         root.addView(categoriesCard(p))
+        root.addView(wordsCard())
+        root.addView(sitesCard())
+        root.addView(appsCard())
         root.addView(sensitivityCard(p))
         root.addView(blurCard())
         root.addView(speedCard())
-        root.addView(listsCard(p))
         root.addView(modeCard(p))
         root.addView(toolsCard())
 
@@ -80,6 +84,21 @@ class MainActivity : Activity() {
             addView(root)
         })
         refreshStatus()
+    }
+
+    private fun header() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, dp(4), 0, dp(8))
+        addView(ImageView(this@MainActivity).apply {
+            setImageResource(R.drawable.veila_logo)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }, LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginEnd = dp(12) })
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(title("Veila", 28f))
+            addView(body("מה שלא רצית לראות, פשוט לא מופיע.", size = 13f).apply { setPadding(0, 0, 0, 0) })
+        })
     }
 
     // ---------------------------------------------------------------- status
@@ -116,6 +135,42 @@ class MainActivity : Activity() {
         counter.text = "תכנים שהוסתרו עד עכשיו: ${PolicyStore.prefs(this).getInt(PolicyStore.KEY_BLOCKED_COUNT, 0)}"
     }
 
+    // ---------------------------------------------------------------- quick setup
+
+    private var presetCard: LinearLayout? = null
+
+    /** Redraws the quick-setup card so it shows which preset (if any) the rules now match. */
+    private fun refreshPreset() {
+        val c = presetCard ?: return
+        c.removeAllViews()
+        fillPreset(c, PolicyStore.load(this))
+    }
+
+    private fun presetCard(p: Policy) = card().also { presetCard = it; fillPreset(it, p) }
+
+    private fun fillPreset(c: LinearLayout, p: Policy) = c.apply {
+        addView(title("הגדרה מהירה", 18f))
+        addView(body("בחר נקודת התחלה. אחר כך אפשר לשנות כל דבר למטה. הרשימות שלך (מילים, אתרים, אפליקציות) לא נמחקות."))
+        val current = PRESETS.firstOrNull { (_, _, make) -> make(p).sameRules(p) }?.first ?: "custom"
+        addView(segmented(PRESETS.map { it.first to it.second }, current, stretch = true) { chosen ->
+            guarded {
+                val make = PRESETS.first { it.first == chosen }.third
+                PolicyStore.update(this@MainActivity, make)
+                Toast.makeText(this@MainActivity, "ההגדרות עודכנו", Toast.LENGTH_SHORT).show()
+                build()
+            }
+        })
+        addView(body(
+            when (current) {
+                "kids" -> "ילדים: הכל חסום, רגישות מחמירה, ומילים נחסמות בכל מקום."
+                "recommended" -> "מומלץ: עירום, הימורים ופגיעה עצמית נחסמים. תוכן חושפני, פרסומות לא צנועות ודם מטושטשים."
+                "minimal" -> "מינימלי: רק עירום ותוכן חושפני ברור. שאר הדברים מותרים."
+                else -> "מותאם אישית: שינית הגדרות בעצמך."
+            },
+            size = 12f,
+        ))
+    }
+
     // ---------------------------------------------------------------- categories
 
     private fun categoriesCard(p: Policy) = card().apply {
@@ -134,7 +189,10 @@ class MainActivity : Activity() {
                 textSize = 15f
             }, LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(segmented(options, p.action(key)) { chosen ->
-                guarded { PolicyStore.update(this@MainActivity) { it.copy(categories = it.categories + (key to chosen)) } }
+                guarded {
+                    PolicyStore.update(this@MainActivity) { it.copy(categories = it.categories + (key to chosen)) }
+                    refreshPreset()
+                }
             })
             addView(row)
         }
@@ -145,7 +203,10 @@ class MainActivity : Activity() {
             isChecked = p.textEverywhere
             setPadding(0, dp(10), 0, dp(4))
             setOnCheckedChangeListener { _, on ->
-                guarded { PolicyStore.update(this@MainActivity) { it.copy(textEverywhere = on) } }
+                guarded {
+                    PolicyStore.update(this@MainActivity) { it.copy(textEverywhere = on) }
+                    refreshPreset()
+                }
             }
         })
         addView(body("כבוי: מיילים, חיפושים והודעות לא יוסתרו בגלל מילה. מילים שהוספת בעצמך נחסמות בכל מקום.", size = 12f))
@@ -170,6 +231,7 @@ class MainActivity : Activity() {
             guarded {
                 PolicyStore.update(this@MainActivity) { it.copy(sensitivity = chosen) }
                 explain(chosen)
+                refreshPreset()
             }
         })
         addView(hint)
@@ -263,40 +325,138 @@ class MainActivity : Activity() {
         addView(body("בכל רמה, שינוי במסך (גלילה, מעבר דף) נבדק מיד. המהירות קובעת כמה מהר נבדקים סרטונים ותוכן שמתחלף לבד.", size = 12f))
     }
 
-    // ---------------------------------------------------------------- apps, sites, words
+    // ---------------------------------------------------------------- words, sites, apps
 
-    private fun listsCard(p: Policy) = card().apply {
-        addView(title("אפליקציות, אתרים ומילים", 18f))
-        val appsLabel = body("")
-        val sitesLabel = body("")
-        val wordsLabel = body("")
-        fun refresh() {
-            val cur = PolicyStore.load(this@MainActivity)
-            appsLabel.text = "אפליקציות חסומות: " + cur.blockedApps.ifEmpty { listOf("אין") }.joinToString(", ")
-            sitesLabel.text = "אתרים חסומים: " + cur.blockedDomains.ifEmpty { listOf("אין") }.joinToString(", ")
-            wordsLabel.text = "מילים חסומות: " + cur.blockedKeywords.ifEmpty { listOf("אין") }.joinToString(", ")
+    private fun wordsCard() = card().apply {
+        addView(title("מילים חסומות", 18f))
+        addView(body("מילה שתוסיף כאן תוסתר בכל מקום שהיא מופיעה, גם בצורות ארוכות יותר (\"הימור\" תופס גם \"הימורים\"). מה שאתה מקליד בעצמך לא מוסתר."))
+        addView(listEditor(
+            hintText = "הקלד מילה או ביטוי",
+            emptyText = "עוד לא הוספת מילים.",
+            get = { it.blockedKeywords },
+            set = { p, items -> p.copy(blockedKeywords = items) },
+            normalize = { it.trim() },
+        ))
+    }
+
+    private fun sitesCard() = card().apply {
+        addView(title("אתרים חסומים", 18f))
+        addView(body("כשהאתר נפתח בדפדפן, כל המסך מוסתר. אתר חוסם גם את כל תתי-האתרים שלו."))
+        addView(listEditor(
+            hintText = "למשל: tiktok.com",
+            emptyText = "אין אתרים חסומים.",
+            get = { it.blockedDomains },
+            set = { p, items -> p.copy(blockedDomains = items) },
+            normalize = ::cleanDomain,
+            type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+        ))
+    }
+
+    private fun appsCard() = card().apply {
+        addView(title("אפליקציות חסומות", 18f))
+        addView(body("כשהאפליקציה נפתחת, כל המסך מוסתר ואפשר רק לחזור למסך הבית."))
+        lateinit var refresh: () -> Unit
+        addView(button("➕ בחר אפליקציות", primary = false) { guarded { pickApps { refresh() } } })
+        val items = itemsView(
+            emptyText = "אין אפליקציות חסומות.",
+            get = { it.blockedApps },
+            set = { p, list -> p.copy(blockedApps = list) },
+        )
+        refresh = items.second
+        addView(items.first)
+    }
+
+    /** An input with an "add" button and the current items, each with a ✕ to delete it. */
+    private fun listEditor(
+        hintText: String,
+        emptyText: String,
+        get: (Policy) -> List<String>,
+        set: (Policy, List<String>) -> Policy,
+        normalize: (String) -> String,
+        type: Int = InputType.TYPE_CLASS_TEXT,
+    ) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val (itemsBox, refresh) = itemsView(emptyText, get, set)
+        val field = input(hintText, type).apply { imeOptions = EditorInfo.IME_ACTION_DONE }
+        fun add() {
+            val words = field.text.split(',', '\n').map(normalize).filter { it.isNotBlank() }
+            if (words.isEmpty()) return
+            guarded {
+                val current = get(PolicyStore.load(this@MainActivity))
+                val fresh = words.filter { w -> current.none { it.equals(w, ignoreCase = true) } }.distinct()
+                if (fresh.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "כבר ברשימה", Toast.LENGTH_SHORT).show()
+                } else {
+                    PolicyStore.update(this@MainActivity) { set(it, current + fresh) }
+                    refresh()
+                }
+                field.setText("")
+            }
+        }
+        field.setOnEditorActionListener { _, action, _ ->
+            if (action == EditorInfo.IME_ACTION_DONE) { add(); true } else false
+        }
+        val row = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(4))
+            addView(field, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(button("הוסף") { add() }.apply {
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) }
+                setPadding(dp(18), 0, dp(18), 0)
+            })
+        }
+        addView(row)
+        addView(itemsBox)
+    }
+
+    /** The current items of a list, one row each with a ✕ button. Returns the view and a refresh function. */
+    private fun itemsView(
+        emptyText: String,
+        get: (Policy) -> List<String>,
+        set: (Policy, List<String>) -> Policy,
+    ): Pair<LinearLayout, () -> Unit> {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        lateinit var refresh: () -> Unit
+        refresh = {
+            box.removeAllViews()
+            val items = get(PolicyStore.load(this))
+            if (items.isEmpty()) box.addView(body(emptyText, size = 13f))
+            items.forEach { item ->
+                box.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(14), dp(4), dp(4), dp(4))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(12).toFloat()
+                        setColor(Color.rgb(24, 28, 31))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(3), 0, dp(3)) }
+                    addView(TextView(this@MainActivity).apply {
+                        text = item
+                        textSize = 15f
+                        setTextColor(Ui.TEXT)
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(TextView(this@MainActivity).apply {
+                        text = "✕"
+                        textSize = 18f
+                        setTextColor(Ui.RED)
+                        gravity = Gravity.CENTER
+                        contentDescription = "מחק את $item"
+                        setOnClickListener {
+                            guarded {
+                                PolicyStore.update(this@MainActivity) { p ->
+                                    set(p, get(p).filterNot { it == item })
+                                }
+                                refresh()
+                            }
+                        }
+                    }, LinearLayout.LayoutParams(dp(44), dp(40)))
+                })
+            }
         }
         refresh()
-        addView(appsLabel)
-        addView(button("בחר אפליקציות לחסימה", primary = false) { guarded { pickApps { refresh() } } })
-        addView(sitesLabel)
-        addView(button("ערוך אתרים חסומים", primary = false) {
-            guarded {
-                editList("אתרים חסומים", "שורה לכל אתר, למשל:\ntiktok.com", PolicyStore.load(this@MainActivity).blockedDomains) { items ->
-                    PolicyStore.update(this@MainActivity) { it.copy(blockedDomains = items.map(::cleanDomain).filter(String::isNotBlank)) }
-                    refresh()
-                }
-            }
-        })
-        addView(wordsLabel)
-        addView(button("ערוך מילים חסומות", primary = false) {
-            guarded {
-                editList("מילים חסומות", "שורה לכל מילה או ביטוי", PolicyStore.load(this@MainActivity).blockedKeywords) { items ->
-                    PolicyStore.update(this@MainActivity) { it.copy(blockedKeywords = items) }
-                    refresh()
-                }
-            }
-        })
+        return box to refresh
     }
 
     private fun pickApps(done: () -> Unit) {
@@ -313,32 +473,10 @@ class MainActivity : Activity() {
             .setMultiChoiceItems(apps.toTypedArray(), checked) { _, i, on -> checked[i] = on }
             .setPositiveButton("שמור") { _, _ ->
                 val chosen = apps.filterIndexed { i, _ -> checked[i] }
-                // Keep names that are not installed right now (e.g. typed earlier).
+                // Keep names that are not installed right now (e.g. added earlier).
                 val kept = PolicyStore.load(this).blockedApps.filter { b -> apps.none { it.equals(b, true) } }
                 PolicyStore.update(this@MainActivity) { it.copy(blockedApps = kept + chosen) }
                 done()
-            }
-            .setNegativeButton("ביטול", null)
-            .show()
-    }
-
-    private fun editList(titleText: String, hintText: String, items: List<String>, save: (List<String>) -> Unit) {
-        val field = EditText(this).apply {
-            setText(items.joinToString("\n"))
-            hint = hintText
-            minLines = 4
-            gravity = Gravity.TOP or Gravity.START
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-        }
-        val box = FrameLayout(this).apply {
-            setPadding(dp(20), dp(8), dp(20), 0)
-            addView(field)
-        }
-        AlertDialog.Builder(this)
-            .setTitle(titleText)
-            .setView(box)
-            .setPositiveButton("שמור") { _, _ ->
-                save(field.text.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct())
             }
             .setNegativeButton("ביטול", null)
             .show()
@@ -505,5 +643,32 @@ class MainActivity : Activity() {
     companion object {
         private val IMAGE_CATEGORIES = setOf("nudity", "sexual_suggestive", "immodest_ads")
         private const val PARENT_MESSAGE = "התוכן הוסתר כי הוריך הגבילו תוכן זה"
+
+        /** Quick-setup presets: key, label, how they change the rules (lists stay as they are). */
+        val PRESETS: List<Triple<String, String, (Policy) -> Policy>> = listOf(
+            Triple("kids", "ילדים") { p: Policy ->
+                p.copy(
+                    sensitivity = "strict",
+                    textEverywhere = true,
+                    categories = Policy.CATEGORY_LABELS.keys.associateWith { Action.BLOCK },
+                )
+            },
+            Triple("recommended", "מומלץ") { p: Policy ->
+                p.copy(sensitivity = "balanced", textEverywhere = false, categories = Policy.DEFAULT.categories)
+            },
+            Triple("minimal", "מינימלי") { p: Policy ->
+                p.copy(
+                    sensitivity = "relaxed",
+                    textEverywhere = false,
+                    categories = Policy.CATEGORY_LABELS.keys.associateWith { k ->
+                        when (k) {
+                            "nudity" -> Action.BLOCK
+                            "sexual_suggestive", "immodest_ads" -> Action.BLUR
+                            else -> Action.ALLOW
+                        }
+                    },
+                )
+            },
+        )
     }
 }

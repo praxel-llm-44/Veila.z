@@ -36,5 +36,22 @@ class KeywordsTest {
 
     @Test fun textEverywhereIsOffByDefault() = assertEquals(false, Policy.DEFAULT.textEverywhere)
 
+    @Test fun twoHebrewPrefixesAreCaught() = assertEquals("gambling", Keywords.match("ובקזינו", p))
+
+    @Test fun userWordCatchesLongerForms() {
+        val custom = p.copy(blockedKeywords = listOf("bet"))
+        assertEquals("keyword", Keywords.match("Betting tips", custom))
+    }
+
+    @Test fun userWordInsideAnotherWordIsIgnored() {
+        val custom = p.copy(blockedKeywords = listOf("ass"))
+        assertNull(Keywords.match("first class tickets", custom))
+    }
+
+    @Test fun userHebrewWordWithPrefix() {
+        val custom = p.copy(blockedKeywords = listOf("בננה"))
+        assertEquals("keyword", Keywords.match("שייק הבננה הכי טוב", custom))
+    }
+
     @Test fun normalTextPasses() = assertNull(Keywords.match("מזג האוויר מחר: שמשי וחם, 28 מעלות", p))
 }

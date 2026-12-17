@@ -51,7 +51,7 @@ object Keywords {
         val t = text.lowercase()
         if (TEST_TRIGGER in t) return "test"
         for (kw in policy.blockedKeywords) {
-            if (kw.isNotBlank() && kw.lowercase() in t) return "keyword"
+            if (kw.isNotBlank() && startsWord(t, kw.trim().lowercase())) return "keyword"
         }
         for ((category, words) in BY_CATEGORY) {
             if (!policy.hides(category)) continue
@@ -60,15 +60,34 @@ object Keywords {
         return null
     }
 
+    /**
+     * The word must start a word in [text] (a Hebrew prefix letter is fine) but may run on:
+     * "bet" catches "betting", not "alphabet".
+     */
+    private fun startsWord(text: String, word: String): Boolean {
+        if (word.isEmpty()) return false
+        var i = text.indexOf(word)
+        while (i >= 0) {
+            if (okBefore(text, i, word)) return true
+            i = text.indexOf(word, i + 1)
+        }
+        return false
+    }
+
+    /** Starts a word: nothing before it, or only Hebrew prefix letters (ו, ה, ב, ל, מ, ש, כ; up to 3). */
+    private fun okBefore(text: String, i: Int, word: String): Boolean {
+        var j = i - 1
+        var prefixes = 0
+        while (j >= 0 && text[j] in "הובלמשכ" && word.first() in 'א'..'ת' && prefixes < 3) { j--; prefixes++ }
+        return j < 0 || !text[j].isLetterOrDigit()
+    }
+
     private fun containsWord(text: String, word: String): Boolean {
         var i = text.indexOf(word)
         while (i >= 0) {
-            val before = if (i == 0) ' ' else text[i - 1]
             val afterIdx = i + word.length
             val after = if (afterIdx >= text.length) ' ' else text[afterIdx]
-            // Hebrew prefixes (ה, ו, ב, ל, מ, ש, כ) may stick to the word.
-            val okBefore = !before.isLetterOrDigit() || (before in "הובלמשכ" && word.first() in 'א'..'ת')
-            if (okBefore && !after.isLetterOrDigit()) return true
+            if (okBefore(text, i, word) && !after.isLetterOrDigit()) return true
             i = text.indexOf(word, i + 1)
         }
         return false

@@ -6,7 +6,9 @@ import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.text.InputType
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -52,6 +54,21 @@ object Ui {
         setTextColor(color)
         setPadding(0, dp(4), 0, dp(4))
         gravity = Gravity.START
+    }
+
+    fun Activity.input(hintText: String, type: Int = InputType.TYPE_CLASS_TEXT) = EditText(this).apply {
+        hint = hintText
+        inputType = type
+        isSingleLine = true
+        textSize = 15f
+        setTextColor(TEXT)
+        setHintTextColor(Color.rgb(100, 108, 104))
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(Color.rgb(11, 13, 14))
+            setStroke(dp(1), LINE)
+        }
     }
 
     fun Activity.button(text: String, primary: Boolean = true, onClick: () -> Unit) = Button(this).apply {

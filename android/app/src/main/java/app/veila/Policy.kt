@@ -26,6 +26,10 @@ data class Policy(
     fun action(category: String): Action = categories[category] ?: Action.ALLOW
     fun hides(category: String): Boolean = action(category) != Action.ALLOW
 
+    /** Same filtering rules (categories, sensitivity, where words apply), ignoring the lists. */
+    fun sameRules(o: Policy) = sensitivity == o.sensitivity && textEverywhere == o.textEverywhere &&
+        Policy.CATEGORY_LABELS.keys.all { action(it) == o.action(it) }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("mode", mode)
         put("sensitivity", sensitivity)

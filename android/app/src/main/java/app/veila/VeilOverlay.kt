@@ -15,7 +15,6 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 
 /**
  * Draws "veils" over regions of the screen: a heavily blurred copy of what is
@@ -91,7 +90,8 @@ class VeilOverlay(private val service: AccessibilityService) {
     ): View {
         val root = FrameLayout(service)
         val strength = PolicyStore.blurStrength(service).coerceIn(0, 100)
-        val opaque = fullScreen || strength >= 100
+        // Without a blurred copy underneath (text veils), only a solid cover really hides it.
+        val opaque = fullScreen || strength >= 100 || backdrop == null
 
         if (backdrop != null && !opaque) {
             root.addView(ImageView(service).apply {
@@ -128,24 +128,12 @@ class VeilOverlay(private val service: AccessibilityService) {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(6), 0, dp(8))
             })
-            val buttons = LinearLayout(service).apply { orientation = LinearLayout.HORIZONTAL }
-            buttons.addView(pill("חזור", primary = true) {
+            card.addView(pill("חזור") {
                 service.performGlobalAction(
                     if (fullScreen) AccessibilityService.GLOBAL_ACTION_HOME
                     else AccessibilityService.GLOBAL_ACTION_BACK,
                 )
             })
-            buttons.addView(pill("למה נחסם?", primary = false) {
-                val label = Policy.CATEGORY_LABELS[category] ?: when (category) {
-                    "keyword" -> "מילה שהגדרת לחסום"
-                    "test" -> "בדיקת מערכת"
-                    "app" -> "אפליקציה חסומה"
-                    "domain" -> "אתר חסום"
-                    else -> category
-                }
-                Toast.makeText(service, "נחסם: $label$detail", Toast.LENGTH_LONG).show()
-            })
-            card.addView(buttons)
         }
         root.addView(card, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply {
             setMargins(dp(8), dp(8), dp(8), dp(8))
@@ -155,7 +143,7 @@ class VeilOverlay(private val service: AccessibilityService) {
         return root
     }
 
-    private fun pill(label: String, primary: Boolean, onClick: () -> Unit) = Button(service).apply {
+    private fun pill(label: String, onClick: () -> Unit) = Button(service).apply {
         text = label
         isAllCaps = false
         textSize = 12f
@@ -164,11 +152,10 @@ class VeilOverlay(private val service: AccessibilityService) {
         minWidth = 0
         minimumWidth = 0
         setPadding(dp(12), dp(4), dp(12), dp(4))
-        setTextColor(if (primary) Color.rgb(11, 15, 5) else Color.WHITE)
+        setTextColor(Color.rgb(11, 15, 5))
         background = GradientDrawable().apply {
             cornerRadius = dp(999).toFloat()
-            setColor(if (primary) LIME else Color.TRANSPARENT)
-            setStroke(dp(1), if (primary) LIME else Color.rgb(70, 76, 80))
+            setColor(LIME)
         }
         layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(4), 0, dp(4), 0) }
         setOnClickListener { onClick() }
