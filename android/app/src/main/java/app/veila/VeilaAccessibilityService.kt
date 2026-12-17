@@ -47,6 +47,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     private var scanning = false
     private var lastScreenshotAt = 0L
     private var foregroundPackage: String? = null
+    /** Which of our own screens is open (only the system check is scanned). */
     private var foregroundClass: String? = null
 
     /** dHash of a crop -> decided category ("" = clean). Saves re-running the model on repeats. */
@@ -78,11 +79,12 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                val pkg = event.packageName?.toString()
-                if (pkg != null && pkg != "com.android.systemui") {
-                    if (pkg != foregroundPackage) overlay.clear()
-                    foregroundPackage = pkg
-                    foregroundClass = event.className?.toString()
+                // Our own activities tell us whether the system-check screen is open.
+                if (event.packageName == packageName) {
+                    val cls = event.className?.toString()
+                    if (cls == MainActivity::class.java.name || cls == TestActivity::class.java.name) {
+                        foregroundClass = cls
+                    }
                 }
                 requestScan(0)
             }
@@ -131,15 +133,28 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
     // ---------------------------------------------------------------- scanning
 
-    private fun isOwnUi(): Boolean =
-        foregroundPackage == packageName && foregroundClass != TestActivity::class.java.name
+    /**
+     * The app the user is looking at: the active application window. Toasts, keyboards
+     * and system bars are other window types, so they never count as "switching apps".
+     */
+    private fun activeAppPackage(): String? =
+        windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }
+            ?.root?.packageName?.toString()
+            ?: windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                ?.root?.packageName?.toString()
 
     private fun scan() {
         if (scanning) { requestScan(speed.debounceMs); return }
-        if (isOwnUi()) { overlay.clear(); return }
+
+        val pkg = activeAppPackage()
+        if (pkg != null && pkg != foregroundPackage) {
+            overlay.clear()
+            foregroundPackage = pkg
+        }
+        val testing = pkg == packageName && foregroundClass == TestActivity::class.java.name
+        if (pkg == packageName && !testing) { overlay.clear(); return }
 
         val p = policy
-        val pkg = foregroundPackage
 
         // App-level block.
         if (pkg != null && isBlockedApp(pkg, p)) {
@@ -149,7 +164,6 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             overlay.remove("full:app")
         }
 
-        val testing = foregroundClass == TestActivity::class.java.name
         val appWindows = windows.filter {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
                 (testing || it.root?.packageName != packageName)
@@ -180,6 +194,13 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         }
         overlay.remove("full:domain")
 
+        // Drop veils whose content is gone (navigated away, list re-laid out, ...).
+        val live = textHits.map { it.first } + imageNodes.map { it.rect } +
+            (if (imageNodes.isEmpty()) listOf(screenRect()) else emptyList())
+        overlay.removeWhere { key, veil ->
+            key.startsWith("r:") && live.none { sameRegion(it, veil.rect) }
+        }
+
         for ((r, cat) in textHits) {
             overlay.show("r:t:${r.flattenToString()}", r, cat, "", p.blockMessageHe, null)
         }
@@ -199,7 +220,10 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
                 hw?.recycle()
                 result.hardwareBuffer.close()
                 if (shot == null) { scanning = false; return }
-                worker.post { classifyImages(shot, imageNodes, p) }
+                main.post {
+                    val veiled = overlay.activeRects
+                    worker.post { classifyImages(shot, imageNodes, veiled, p) }
+                }
             }
 
             override fun onFailure(errorCode: Int) {
@@ -211,8 +235,23 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
     private data class ImageCandidate(val rect: Rect, val isAd: Boolean)
 
-    private fun classifyImages(shot: Bitmap, nodes: List<ImageCandidate>, p: Policy) {
-        val c = classifier ?: run { scanning = false; return }
+    private fun classifyImages(shot: Bitmap, nodes: List<ImageCandidate>, veiled: List<Rect>, p: Policy) {
+        val c = classifier ?: run { main.post { scanning = false }; return }
+        try {
+            classifyImagesInner(c, shot, nodes, veiled, p)
+        } catch (t: Throwable) {
+            Log.e(TAG, "image scan failed", t)
+            main.post { scanning = false }
+        }
+    }
+
+    private fun classifyImagesInner(
+        c: NsfwClassifier,
+        shot: Bitmap,
+        nodes: List<ImageCandidate>,
+        veiled: List<Rect>,
+        p: Policy,
+    ) {
         val screen = Rect(0, 0, shot.width, shot.height)
 
         // Apps that draw everything themselves (video, games, some browsers) expose no image
@@ -227,7 +266,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             val r = Rect(t.rect)
             if (!r.intersect(screen) || r.width() < 8 || r.height() < 8) continue
             // A veil is already drawn here: the screenshot shows our veil, not the content.
-            if (overlay.activeRects.any { Rect.intersects(it, r) && overlapRatio(it, r) > 0.6f }) continue
+            if (veiled.any { Rect.intersects(it, r) && overlapRatio(it, r) > 0.6f }) continue
 
             val crop = Bitmap.createBitmap(shot, r.left, r.top, r.width(), r.height())
             val hash = dHash(crop)
@@ -287,7 +326,10 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         val minSide = (MIN_IMAGE_DP * resources.displayMetrics.density).toInt()
         if (r.width() < minSide || r.height() < minSide) return null
         val cls = node.className?.toString() ?: ""
-        val looksLikeImage = "Image" in cls ||
+        val id = node.viewIdResourceName?.lowercase() ?: ""
+        val isVideo = "SurfaceView" in cls || "TextureView" in cls || "VideoView" in cls ||
+            "player" in id || "video" in id
+        val looksLikeImage = isVideo || "Image" in cls ||
             (node.childCount == 0 && node.text.isNullOrEmpty() && !node.isEditable &&
                 ("View" == cls.substringAfterLast('.') || "FrameLayout" in cls))
         if (!looksLikeImage) return null
@@ -342,14 +384,24 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         }.getOrDefault(pkg)
     }
 
+    /** The full physical screen, the same size as the screenshots. */
+    private fun screenRect(): Rect =
+        Rect(getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds)
+
     private fun fullScreenVeil(kind: String, detail: String, p: Policy) {
-        val dm = resources.displayMetrics
-        val r = Rect(0, 0, dm.widthPixels, dm.heightPixels + 400)
+        val r = screenRect()
         overlay.removeWhere { key, _ -> key.startsWith("r:") }
         overlay.show("full:$kind", r, kind, detail, p.blockMessageHe, null, fullScreen = true)
     }
 
     // ---------------------------------------------------------------- image helpers
+
+    /** Same on-screen region, allowing a few pixels of jitter. */
+    private fun sameRegion(a: Rect, b: Rect): Boolean {
+        val tol = (8 * resources.displayMetrics.density).toInt()
+        return Math.abs(a.left - b.left) <= tol && Math.abs(a.top - b.top) <= tol &&
+            Math.abs(a.right - b.right) <= tol && Math.abs(a.bottom - b.bottom) <= tol
+    }
 
     private fun overlapRatio(a: Rect, b: Rect): Float {
         val i = Rect()

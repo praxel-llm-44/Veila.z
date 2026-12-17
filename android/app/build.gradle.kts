@@ -11,8 +11,8 @@ android {
         applicationId = "app.veila"
         minSdk = 30
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.2.1"
     }
 
     buildFeatures { buildConfig = true }
@@ -31,4 +31,5 @@ kotlin {
 
 dependencies {
     implementation("org.tensorflow:tensorflow-lite:2.17.0")
+    testImplementation("junit:junit:4.13.2")
 }
