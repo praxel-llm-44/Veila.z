@@ -17,9 +17,9 @@ const LAYERS = [
     text: "מכריע במקרים גבוליים כשהם כבר מטושטשים, כך שאין רגע של חשיפה.",
   },
   {
-    tag: "שכבה 4 · ברקע",
-    title: "המוח",
-    text: "מבין כללים שכתבת בשפה חופשית, הופך אותם להגדרות, ומשפר את הסינון לאורך זמן.",
+    tag: "בלי חשבון · בלי ענן",
+    title: "ההגדרות שלך",
+    text: "מתגים לכל סוג תוכן, אפליקציות ואתרים לחסימה, עוצמת טשטוש ומהירות תגובה. הכל נשמר בטלפון.",
   },
 ];
 
@@ -36,7 +36,6 @@ export default function Home() {
         </p>
         <div className="row">
           <a href="/veila.apk" className="btn btn-primary" download>הורד את Veila לאנדרואיד</a>
-          <Link href="/rules" className="btn">כתוב את הכללים שלך</Link>
           <Link href="/demo" className="btn">ראה איך זה נראה</Link>
         </div>
       </section>

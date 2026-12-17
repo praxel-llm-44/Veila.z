@@ -63,7 +63,11 @@ export async function compileRules(rulesText: string): Promise<Policy> {
       throw new CompileError("The AI key on the server is missing or invalid.", 503);
     } else if (error instanceof Anthropic.RateLimitError) {
       throw new CompileError("The AI service is busy. Try again in a minute.", 429);
+    } else if (error instanceof Anthropic.BadRequestError) {
+      console.error("Claude API 400", error.message);
+      throw new CompileError(`AI service rejected the request: ${error.message}`, 502);
     } else if (error instanceof Anthropic.APIError) {
+      console.error("Claude API error", error.status, error.message);
       throw new CompileError(`AI service error (${error.status}).`, 502);
     }
     throw error;

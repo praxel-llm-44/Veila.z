@@ -116,27 +116,28 @@ data class Policy(
 object PolicyStore {
     const val PREFS = "veila"
     private const val KEY_POLICY = "policy"
-    const val KEY_SENSITIVITY_OVERRIDE = "sensitivity_override"
     const val KEY_PIN = "pin"
     const val KEY_BLOCKED_COUNT = "blocked_count"
+    /** 0..100: how strongly hidden content is blurred (100 = fully opaque). */
+    const val KEY_BLUR = "blur_strength"
+    /** 0..3: battery saver, normal, fast, maximum. */
+    const val KEY_SPEED = "speed"
 
     fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun load(ctx: Context): Policy {
-        val p = prefs(ctx)
-        val base = p.getString(KEY_POLICY, null)?.let {
+    fun load(ctx: Context): Policy =
+        prefs(ctx).getString(KEY_POLICY, null)?.let {
             runCatching { Policy.fromJson(JSONObject(it)) }.getOrNull()
         } ?: Policy.DEFAULT
-        val override = p.getString(KEY_SENSITIVITY_OVERRIDE, null)
-        return if (override != null) base.copy(sensitivity = override) else base
-    }
 
     fun save(ctx: Context, policy: Policy) {
-        prefs(ctx).edit()
-            .putString(KEY_POLICY, policy.toJson().toString())
-            .remove(KEY_SENSITIVITY_OVERRIDE)
-            .apply()
+        prefs(ctx).edit().putString(KEY_POLICY, policy.toJson().toString()).apply()
     }
+
+    fun update(ctx: Context, change: (Policy) -> Policy) = save(ctx, change(load(ctx)))
+
+    fun blurStrength(ctx: Context) = prefs(ctx).getInt(KEY_BLUR, 70)
+    fun speed(ctx: Context) = prefs(ctx).getInt(KEY_SPEED, 1)
 
     fun incrementBlocked(ctx: Context) {
         val p = prefs(ctx)

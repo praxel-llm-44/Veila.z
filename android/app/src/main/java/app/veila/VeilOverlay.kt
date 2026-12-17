@@ -90,15 +90,17 @@ class VeilOverlay(private val service: AccessibilityService) {
         fullScreen: Boolean,
     ): View {
         val root = FrameLayout(service)
+        val strength = PolicyStore.blurStrength(service).coerceIn(0, 100)
+        val opaque = fullScreen || strength >= 100
 
-        if (backdrop != null && !fullScreen) {
+        if (backdrop != null && !opaque) {
             root.addView(ImageView(service).apply {
-                setImageBitmap(heavyBlur(backdrop, rect))
+                setImageBitmap(heavyBlur(backdrop, rect, strength))
                 scaleType = ImageView.ScaleType.FIT_XY
             }, FrameLayout.LayoutParams(-1, -1))
         }
         root.addView(View(service).apply {
-            setBackgroundColor(if (fullScreen) Color.rgb(7, 9, 10) else Color.argb(110, 7, 9, 10))
+            setBackgroundColor(if (opaque) Color.rgb(7, 9, 10) else Color.argb(tintAlpha(strength), 7, 9, 10))
         }, FrameLayout.LayoutParams(-1, -1))
 
         val roomy = rect.width() >= dp(170) && rect.height() >= dp(110)
@@ -172,19 +174,26 @@ class VeilOverlay(private val service: AccessibilityService) {
         setOnClickListener { onClick() }
     }
 
-    /** Cheap, strong blur: shrink the region to a few pixels and let bilinear scaling smear it. */
-    private fun heavyBlur(screen: Bitmap, rect: Rect): Bitmap? {
+    /**
+     * Cheap, strong blur: shrink the region to a few pixels and let bilinear scaling smear it.
+     * [strength] 0..99 maps to a shrink factor of 12x..90x.
+     */
+    private fun heavyBlur(screen: Bitmap, rect: Rect, strength: Int): Bitmap? {
         val r = Rect(rect)
         if (!r.intersect(0, 0, screen.width, screen.height) || r.width() < 2 || r.height() < 2) return null
         val crop = Bitmap.createBitmap(screen, r.left, r.top, r.width(), r.height())
-        val w = maxOf(2, r.width() / 40)
-        val h = maxOf(2, r.height() / 40)
+        val factor = 12 + strength * 78 / 100
+        val w = maxOf(2, r.width() / factor)
+        val h = maxOf(2, r.height() / factor)
         val tiny = Bitmap.createScaledBitmap(crop, w, h, true)
         crop.recycle()
         return tiny
     }
 
     companion object {
+        /** Dark tint over the blur: light at low strength, almost black near the top. */
+        fun tintAlpha(strength: Int) = 40 + strength * 200 / 100
+
         val LIME = Color.rgb(181, 242, 61)
     }
 }

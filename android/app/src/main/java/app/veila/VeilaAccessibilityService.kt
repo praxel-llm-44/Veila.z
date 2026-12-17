@@ -39,6 +39,10 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     private val worker = Handler(workerThread.looper)
     private val screenshotExecutor = Executors.newSingleThreadExecutor()
 
+    /** Scan cadence chosen by the user: battery saver .. maximum. */
+    private data class Speed(val debounceMs: Long, val periodicMs: Long, val maxImages: Int)
+    private var speed = speedFor(1)
+
     private var scanPending = false
     private var scanning = false
     private var lastScreenshotAt = 0L
@@ -51,6 +55,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     override fun onServiceConnected() {
         overlay = VeilOverlay(this)
         policy = PolicyStore.load(this)
+        speed = speedFor(PolicyStore.speed(this))
         PolicyStore.prefs(this).registerOnSharedPreferenceChangeListener(this)
         worker.post {
             classifier = runCatching { NsfwClassifier(this) }
@@ -62,7 +67,9 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     }
 
     override fun onSharedPreferenceChanged(prefs: SharedPreferences?, key: String?) {
+        if (key == PolicyStore.KEY_BLOCKED_COUNT) return
         policy = PolicyStore.load(this)
+        speed = speedFor(PolicyStore.speed(this))
         verdictCache.evictAll()
         overlay.clear()
         requestScan(0)
@@ -84,7 +91,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
                 overlay.removeWhere { key, _ -> key.startsWith("r:") }
                 requestScan(0)
             }
-            else -> requestScan(DEBOUNCE_MS)
+            else -> requestScan(speed.debounceMs)
         }
     }
 
@@ -119,7 +126,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
                 requestScan(0)
                 schedulePeriodic()
             }
-        }, PERIODIC_MS)
+        }, speed.periodicMs)
     }
 
     // ---------------------------------------------------------------- scanning
@@ -128,7 +135,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         foregroundPackage == packageName && foregroundClass != TestActivity::class.java.name
 
     private fun scan() {
-        if (scanning) { requestScan(DEBOUNCE_MS); return }
+        if (scanning) { requestScan(speed.debounceMs); return }
         if (isOwnUi()) { overlay.clear(); return }
 
         val p = policy
@@ -212,7 +219,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         // nodes: fall back to checking the whole screen.
         val targets = nodes.ifEmpty { listOf(ImageCandidate(screen, false)) }
             .sortedByDescending { it.rect.width() * it.rect.height() }
-            .take(MAX_IMAGES)
+            .take(speed.maxImages)
 
         val decisions = mutableListOf<Triple<Rect, String, String>>()
         val t0 = SystemClock.uptimeMillis()
@@ -367,10 +374,14 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
     companion object {
         private const val TAG = "Veila"
-        private const val DEBOUNCE_MS = 150L
-        private const val SCREENSHOT_INTERVAL_MS = 340L
-        private const val PERIODIC_MS = 1500L
-        private const val MAX_IMAGES = 8
+        private const val SCREENSHOT_INTERVAL_MS = 340L // Android allows ~3 screenshots per second
+
+        private fun speedFor(level: Int) = when (level) {
+            0 -> Speed(debounceMs = 350, periodicMs = 4000, maxImages = 4)   // battery saver
+            2 -> Speed(debounceMs = 80, periodicMs = 900, maxImages = 10)    // fast
+            3 -> Speed(debounceMs = 30, periodicMs = 500, maxImages = 14)    // maximum
+            else -> Speed(debounceMs = 150, periodicMs = 1800, maxImages = 7) // normal
+        }
         private const val MIN_IMAGE_DP = 72
 
         @Volatile

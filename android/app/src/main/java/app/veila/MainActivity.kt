@@ -3,16 +3,25 @@ package app.veila
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import app.veila.Ui.body
@@ -21,188 +30,459 @@ import app.veila.Ui.card
 import app.veila.Ui.column
 import app.veila.Ui.dp
 import app.veila.Ui.title
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import kotlin.concurrent.thread
 
+/**
+ * Veila's home and settings screen. Everything is configured with switches and
+ * sliders and stays on the phone: no account, no AI, no internet needed.
+ */
 class MainActivity : Activity() {
 
     private lateinit var status: TextView
     private lateinit var statusHelp: TextView
     private lateinit var enableButton: View
-    private lateinit var summary: TextView
     private lateinit var counter: TextView
+    private var unlocked = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Ui.BG
         window.navigationBarColor = Ui.BG
+        build()
+    }
 
+    override fun onResume() {
+        super.onResume()
+        refreshStatus()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        unlocked = false
+    }
+
+    private fun build() {
+        val p = PolicyStore.load(this)
         val root = column()
         root.addView(title("Veila"))
         root.addView(body("מה שלא רצית לראות, פשוט לא מופיע."))
 
-        // --- Status / activation
-        val statusCard = card()
-        status = title("", 18f)
-        statusHelp = body("")
-        statusCard.addView(status)
-        statusCard.addView(statusHelp)
-        enableButton = button("הפעל את Veila") {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
-        statusCard.addView(enableButton)
-        statusCard.addView(button("האפשרות אפורה? פתח את פרטי האפליקציה", primary = false) {
-            startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
-            )
-        })
-        counter = body("")
-        statusCard.addView(counter)
-        root.addView(statusCard)
-
-        // --- Rules
-        val rulesCard = card()
-        rulesCard.addView(title("הכללים שלך", 18f))
-        rulesCard.addView(body("כתוב במילים שלך מה לחסום. ה-AI יהפוך את זה להגדרות."))
-        val input = EditText(this).apply {
-            hint = "לדוגמה: תחסום פרסומות לא צנועות והימורים, טיקטוק חסום"
-            setHintTextColor(Ui.MUTED)
-            setTextColor(Ui.TEXT)
-            minLines = 3
-            gravity = android.view.Gravity.TOP or android.view.Gravity.START
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-        }
-        rulesCard.addView(input)
-        rulesCard.addView(button("צור הגדרות עם AI") {
-            withPin { compile(input.text.toString()) }
-        })
-        summary = body("")
-        rulesCard.addView(summary)
-        root.addView(rulesCard)
-
-        // --- Sensitivity
-        val sensCard = card()
-        sensCard.addView(title("רמת רגישות", 18f))
-        val group = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
-        val options = listOf("strict" to "מחמירה (חוסם גם מקרים גבוליים)", "balanced" to "מאוזנת", "relaxed" to "מקלה (רק תוכן ברור)")
-        val current = PolicyStore.load(this).sensitivity
-        options.forEachIndexed { i, (key, label) ->
-            group.addView(RadioButton(this).apply {
-                id = 1000 + i
-                text = label
-                setTextColor(Ui.TEXT)
-                isChecked = key == current
-            })
-        }
-        group.setOnCheckedChangeListener { g, checkedId ->
-            val key = options[checkedId - 1000].first
-            if (key == PolicyStore.load(this).sensitivity) return@setOnCheckedChangeListener
-            withPin(onCancel = { recreate() }) {
-                PolicyStore.prefs(this).edit().putString(PolicyStore.KEY_SENSITIVITY_OVERRIDE, key).apply()
-                refresh()
-            }
-        }
-        sensCard.addView(group)
-        root.addView(sensCard)
-
-        // --- Tools
-        val tools = card()
-        tools.addView(title("כלים", 18f))
-        tools.addView(button("בדיקת מערכת", primary = false) {
-            startActivity(Intent(this, TestActivity::class.java))
-        })
-        tools.addView(button("נעילת הגדרות בקוד (להורים)", primary = false) { setPin() })
-        root.addView(tools)
+        root.addView(statusCard())
+        root.addView(categoriesCard(p))
+        root.addView(sensitivityCard(p))
+        root.addView(blurCard())
+        root.addView(speedCard())
+        root.addView(listsCard(p))
+        root.addView(modeCard(p))
+        root.addView(toolsCard())
 
         setContentView(ScrollView(this).apply {
             setBackgroundColor(Ui.BG)
             addView(root)
         })
+        refreshStatus()
     }
 
-    override fun onResume() {
-        super.onResume()
-        refresh()
+    // ---------------------------------------------------------------- status
+
+    private fun statusCard() = card().apply {
+        status = title("", 18f)
+        statusHelp = body("")
+        addView(status)
+        addView(statusHelp)
+        enableButton = button("הפעל את Veila") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        addView(enableButton)
+        addView(button("המתג אפור? פתח את פרטי האפליקציה", primary = false) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        })
+        counter = body("")
+        addView(counter)
     }
 
-    private fun refresh() {
+    private fun refreshStatus() {
+        if (!::status.isInitialized) return
         val on = VeilaAccessibilityService.running
         status.text = if (on) "● Veila פעילה" else "○ Veila כבויה"
         status.setTextColor(if (on) Ui.LIME else Ui.RED)
         statusHelp.text = if (on) {
-            "המסך נבדק בזמן אמת. תמונות נבדקות בתוך הטלפון ולא נשלחות החוצה."
+            "המסך נבדק בזמן אמת. הכל קורה בתוך הטלפון, ושום דבר לא נשלח החוצה."
         } else {
             "כדי ש-Veila תוכל לראות את המסך ולטשטש תוכן, צריך להפעיל אותה בהגדרות הנגישות:\n" +
                 "1. לחץ על הכפתור למטה ← אפליקציות מותקנות ← Veila ← הפעל.\n" +
                 "2. אם המתג אפור (\"הגדרה מוגבלת\"): פתח את פרטי האפליקציה ← ⋮ למעלה ← \"אפשר הגדרות מוגבלות\", וחזור לשלב 1."
         }
         enableButton.visibility = if (on) View.GONE else View.VISIBLE
-        val p = PolicyStore.load(this)
-        summary.text = p.summaryHe.ifBlank { Policy.DEFAULT.summaryHe }
         counter.text = "תכנים שהוסתרו עד עכשיו: ${PolicyStore.prefs(this).getInt(PolicyStore.KEY_BLOCKED_COUNT, 0)}"
     }
 
-    private fun compile(rules: String) {
-        if (rules.isBlank()) {
-            Toast.makeText(this, "כתוב קודם כלל אחד לפחות", Toast.LENGTH_SHORT).show()
-            return
-        }
-        summary.text = "ה-AI מבין את הכללים…"
-        thread {
-            val result = runCatching {
-                val conn = URL("${BuildConfig.VEILA_API}/api/policy/compile").openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.connectTimeout = 15000
-                conn.readTimeout = 60000
-                conn.doOutput = true
-                conn.setRequestProperty("content-type", "application/json")
-                conn.outputStream.use { it.write(JSONObject().put("rules", rules).toString().toByteArray()) }
-                val code = conn.responseCode
-                val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                    .bufferedReader().use { it.readText() }
-                val json = JSONObject(text)
-                if (code !in 200..299) error(json.optString("error", "שגיאה $code"))
-                Policy.fromJson(json.getJSONObject("policy"))
+    // ---------------------------------------------------------------- categories
+
+    private fun categoriesCard(p: Policy) = card().apply {
+        addView(title("מה לחסום", 18f))
+        addView(body("לכל סוג תוכן: חסימה, טשטוש או מותר. תמונות נבדקות בבינה מלאכותית בתוך הטלפון, ושאר הסוגים לפי מילים."))
+        val options = listOf(Action.BLOCK to "חסום", Action.BLUR to "טשטש", Action.ALLOW to "מותר")
+        for ((key, label) in Policy.CATEGORY_LABELS) {
+            val row = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6), 0, dp(6))
             }
-            runOnUiThread {
-                result.onSuccess {
-                    PolicyStore.save(this, it)
+            row.addView(TextView(this@MainActivity).apply {
+                text = label + if (key in IMAGE_CATEGORIES) "  🖼" else ""
+                setTextColor(Ui.TEXT)
+                textSize = 15f
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(segmented(options, p.action(key)) { chosen ->
+                guarded { PolicyStore.update(this@MainActivity) { it.copy(categories = it.categories + (key to chosen)) } }
+            })
+            addView(row)
+        }
+        addView(body("🖼 = מזוהה גם בתמונות", size = 12f))
+    }
+
+    // ---------------------------------------------------------------- sensitivity
+
+    private fun sensitivityCard(p: Policy) = card().apply {
+        addView(title("רגישות הזיהוי", 18f))
+        addView(body("כמה בטוח צריך להיות המודל לפני שהוא מסתיר תמונה."))
+        val options = listOf("strict" to "מחמירה", "balanced" to "מאוזנת", "relaxed" to "מקלה")
+        val hint = body("")
+        fun explain(k: String) {
+            hint.text = when (k) {
+                "strict" -> "מסתיר גם מקרים גבוליים. מתאים לילדים. לפעמים יסתיר גם תמונות תקינות."
+                "relaxed" -> "מסתיר רק תוכן ברור. כמעט בלי טעויות, אבל יפספס מקרים גבוליים."
+                else -> "איזון בין הגנה לבין מעט טעויות. מומלץ לרוב המשתמשים."
+            }
+        }
+        explain(p.sensitivity)
+        addView(segmented(options, p.sensitivity, stretch = true) { chosen ->
+            guarded {
+                PolicyStore.update(this@MainActivity) { it.copy(sensitivity = chosen) }
+                explain(chosen)
+            }
+        })
+        addView(hint)
+    }
+
+    // ---------------------------------------------------------------- blur strength
+
+    private fun blurCard() = card().apply {
+        addView(title("עוצמת הטשטוש", 18f))
+        val label = body("")
+        val preview = ImageView(this@MainActivity).apply { scaleType = ImageView.ScaleType.FIT_XY }
+        val tint = View(this@MainActivity)
+        val frame = FrameLayout(this@MainActivity).apply {
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat() }
+            clipToOutline = true
+            addView(preview, FrameLayout.LayoutParams(-1, -1))
+            addView(tint, FrameLayout.LayoutParams(-1, -1))
+            addView(TextView(this@MainActivity).apply {
+                text = "🛡 VEILA"
+                setTextColor(Ui.LIME)
+                paint.isFakeBoldText = true
+            }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        }
+        val sample = sampleBitmap()
+        fun render(v: Int) {
+            label.text = when {
+                v >= 100 -> "מקסימום: התוכן מוסתר לגמרי"
+                v >= 70 -> "חזק ($v%)"
+                v >= 35 -> "בינוני ($v%)"
+                else -> "עדין ($v%): רואים צבעים וצורות כלליות"
+            }
+            if (v >= 100) {
+                preview.setImageDrawable(null)
+                tint.setBackgroundColor(Ui.BG)
+            } else {
+                val f = 12 + v * 78 / 100
+                preview.setImageBitmap(
+                    Bitmap.createScaledBitmap(sample, maxOf(2, sample.width / f), maxOf(2, sample.height / f), true),
+                )
+                tint.setBackgroundColor(Color.argb(VeilOverlay.tintAlpha(v), 7, 9, 10))
+            }
+        }
+        val current = PolicyStore.blurStrength(this@MainActivity)
+        render(current)
+        addView(frame, LinearLayout.LayoutParams(-1, dp(120)).apply { setMargins(0, dp(8), 0, dp(4)) })
+        addView(label)
+        addView(SeekBar(this@MainActivity).apply {
+            max = 100
+            progress = current
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar, v: Int, fromUser: Boolean) = render(v)
+                override fun onStartTrackingTouch(s: SeekBar) {}
+                override fun onStopTrackingTouch(s: SeekBar) {
+                    guarded(onDenied = { s.progress = PolicyStore.blurStrength(this@MainActivity) }) {
+                        PolicyStore.prefs(this@MainActivity).edit().putInt(PolicyStore.KEY_BLUR, s.progress).apply()
+                    }
+                }
+            })
+        })
+        addView(rangeLabels("עדין", "מקסימום"))
+    }
+
+    // ---------------------------------------------------------------- speed
+
+    private fun speedCard() = card().apply {
+        addView(title("מהירות תגובה", 18f))
+        val label = body("")
+        val names = listOf(
+            "חיסכון בסוללה: בדיקה כל 4 שניות, עד 4 תמונות בכל פעם",
+            "רגיל: בדיקה כל 1.8 שניות, עד 7 תמונות. מומלץ",
+            "מהיר: בדיקה כל 0.9 שניות, עד 10 תמונות",
+            "מקסימלי: בדיקה כל חצי שנייה, עד 14 תמונות. צורך יותר סוללה",
+        )
+        val current = PolicyStore.speed(this@MainActivity)
+        label.text = names[current]
+        addView(label)
+        addView(SeekBar(this@MainActivity).apply {
+            max = 3
+            progress = current
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar, v: Int, fromUser: Boolean) { label.text = names[v] }
+                override fun onStartTrackingTouch(s: SeekBar) {}
+                override fun onStopTrackingTouch(s: SeekBar) {
+                    guarded(onDenied = { s.progress = PolicyStore.speed(this@MainActivity) }) {
+                        PolicyStore.prefs(this@MainActivity).edit().putInt(PolicyStore.KEY_SPEED, s.progress).apply()
+                    }
+                }
+            })
+        })
+        addView(rangeLabels("חיסכון", "מקסימום"))
+        addView(body("בכל רמה, שינוי במסך (גלילה, מעבר דף) נבדק מיד. המהירות קובעת כמה מהר נבדקים סרטונים ותוכן שמתחלף לבד.", size = 12f))
+    }
+
+    // ---------------------------------------------------------------- apps, sites, words
+
+    private fun listsCard(p: Policy) = card().apply {
+        addView(title("אפליקציות, אתרים ומילים", 18f))
+        val appsLabel = body("")
+        val sitesLabel = body("")
+        val wordsLabel = body("")
+        fun refresh() {
+            val cur = PolicyStore.load(this@MainActivity)
+            appsLabel.text = "אפליקציות חסומות: " + cur.blockedApps.ifEmpty { listOf("אין") }.joinToString(", ")
+            sitesLabel.text = "אתרים חסומים: " + cur.blockedDomains.ifEmpty { listOf("אין") }.joinToString(", ")
+            wordsLabel.text = "מילים חסומות: " + cur.blockedKeywords.ifEmpty { listOf("אין") }.joinToString(", ")
+        }
+        refresh()
+        addView(appsLabel)
+        addView(button("בחר אפליקציות לחסימה", primary = false) { guarded { pickApps { refresh() } } })
+        addView(sitesLabel)
+        addView(button("ערוך אתרים חסומים", primary = false) {
+            guarded {
+                editList("אתרים חסומים", "שורה לכל אתר, למשל:\ntiktok.com", PolicyStore.load(this@MainActivity).blockedDomains) { items ->
+                    PolicyStore.update(this@MainActivity) { it.copy(blockedDomains = items.map(::cleanDomain).filter(String::isNotBlank)) }
                     refresh()
-                    Toast.makeText(this, "ההגדרות נשמרו והופעלו", Toast.LENGTH_SHORT).show()
-                }.onFailure {
-                    summary.text = "לא הצלחתי ליצור הגדרות: ${it.message}"
                 }
             }
+        })
+        addView(wordsLabel)
+        addView(button("ערוך מילים חסומות", primary = false) {
+            guarded {
+                editList("מילים חסומות", "שורה לכל מילה או ביטוי", PolicyStore.load(this@MainActivity).blockedKeywords) { items ->
+                    PolicyStore.update(this@MainActivity) { it.copy(blockedKeywords = items) }
+                    refresh()
+                }
+            }
+        })
+    }
+
+    private fun pickApps(done: () -> Unit) {
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(launcher, 0)
+            .filter { it.activityInfo.packageName != packageName }
+            .map { it.loadLabel(packageManager).toString() }
+            .distinct()
+            .sortedBy { it.lowercase() }
+        val blocked = PolicyStore.load(this).blockedApps.map { it.lowercase() }.toSet()
+        val checked = BooleanArray(apps.size) { apps[it].lowercase() in blocked }
+        AlertDialog.Builder(this)
+            .setTitle("סמן אפליקציות לחסימה")
+            .setMultiChoiceItems(apps.toTypedArray(), checked) { _, i, on -> checked[i] = on }
+            .setPositiveButton("שמור") { _, _ ->
+                val chosen = apps.filterIndexed { i, _ -> checked[i] }
+                // Keep names that are not installed right now (e.g. typed earlier).
+                val kept = PolicyStore.load(this).blockedApps.filter { b -> apps.none { it.equals(b, true) } }
+                PolicyStore.update(this@MainActivity) { it.copy(blockedApps = kept + chosen) }
+                done()
+            }
+            .setNegativeButton("ביטול", null)
+            .show()
+    }
+
+    private fun editList(titleText: String, hintText: String, items: List<String>, save: (List<String>) -> Unit) {
+        val field = EditText(this).apply {
+            setText(items.joinToString("\n"))
+            hint = hintText
+            minLines = 4
+            gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
+        val box = FrameLayout(this).apply {
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(field)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(titleText)
+            .setView(box)
+            .setPositiveButton("שמור") { _, _ ->
+                save(field.text.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct())
+            }
+            .setNegativeButton("ביטול", null)
+            .show()
+    }
+
+    private fun cleanDomain(s: String) = s.lowercase().trim()
+        .removePrefix("https://").removePrefix("http://").removePrefix("www.").substringBefore('/')
+
+    // ---------------------------------------------------------------- mode & message
+
+    private fun modeCard(p: Policy) = card().apply {
+        addView(title("מצב והודעת חסימה", 18f))
+        addView(segmented(listOf("self" to "שמירה עצמית", "parent" to "הורים"), p.mode, stretch = true) { chosen ->
+            guarded {
+                PolicyStore.update(this@MainActivity) {
+                    val msg = when {
+                        chosen == "parent" && it.blockMessageHe == Policy.DEFAULT.blockMessageHe -> PARENT_MESSAGE
+                        chosen == "self" && it.blockMessageHe == PARENT_MESSAGE -> Policy.DEFAULT.blockMessageHe
+                        else -> it.blockMessageHe
+                    }
+                    it.copy(mode = chosen, blockMessageHe = msg)
+                }
+                build()
+            }
+        })
+        val msg = body("ההודעה על הטשטוש: \"${p.blockMessageHe}\"", Ui.TEXT)
+        addView(msg)
+        addView(button("שנה את ההודעה", primary = false) {
+            guarded {
+                val field = EditText(this@MainActivity).apply { setText(PolicyStore.load(this@MainActivity).blockMessageHe) }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("הודעת החסימה")
+                    .setView(FrameLayout(this@MainActivity).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field) })
+                    .setPositiveButton("שמור") { _, _ ->
+                        val text = field.text.toString().trim().ifEmpty { Policy.DEFAULT.blockMessageHe }
+                        PolicyStore.update(this@MainActivity) { it.copy(blockMessageHe = text) }
+                        msg.text = "ההודעה על הטשטוש: \"$text\""
+                    }
+                    .setNegativeButton("ביטול", null)
+                    .show()
+            }
+        })
+    }
+
+    // ---------------------------------------------------------------- tools
+
+    private fun toolsCard() = card().apply {
+        addView(title("כלים", 18f))
+        addView(button("בדיקת מערכת", primary = false) {
+            startActivity(Intent(this@MainActivity, TestActivity::class.java))
+        })
+        addView(button("נעילת הגדרות בקוד", primary = false) { guarded { setPin() } })
+        addView(button("איפוס להגדרות ברירת מחדל", primary = false) {
+            guarded {
+                PolicyStore.save(this@MainActivity, Policy.DEFAULT)
+                PolicyStore.prefs(this@MainActivity).edit().remove(PolicyStore.KEY_BLUR).remove(PolicyStore.KEY_SPEED).apply()
+                build()
+            }
+        })
+    }
+
+    // ---------------------------------------------------------------- widgets
+
+    /** A row of pill buttons; exactly one is selected. */
+    private fun <T> segmented(
+        options: List<Pair<T, String>>,
+        selected: T,
+        stretch: Boolean = false,
+        onSelect: (T) -> Unit,
+    ): LinearLayout {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        var current = selected
+        val views = mutableListOf<TextView>()
+        fun paint() = views.forEachIndexed { i, v ->
+            val on = options[i].first == current
+            v.setTextColor(if (on) Color.rgb(11, 15, 5) else Ui.MUTED)
+            v.background = GradientDrawable().apply {
+                cornerRadius = dp(999).toFloat()
+                setColor(if (on) Ui.LIME else Color.rgb(24, 28, 31))
+                setStroke(dp(1), if (on) Ui.LIME else Ui.LINE)
+            }
+        }
+        options.forEach { (value, text) ->
+            val v = TextView(this).apply {
+                this.text = text
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                setOnClickListener {
+                    if (value == current) return@setOnClickListener
+                    // If a PIN is refused, guarded() rebuilds the screen from the stored values.
+                    current = value
+                    paint()
+                    onSelect(value)
+                }
+            }
+            views += v
+            row.addView(v, LinearLayout.LayoutParams(if (stretch) 0 else -2, -2, if (stretch) 1f else 0f).apply {
+                setMargins(dp(3), dp(4), dp(3), dp(4))
+            })
+        }
+        paint()
+        return row
+    }
+
+    private fun rangeLabels(start: String, end: String) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        addView(body(start, size = 12f), LinearLayout.LayoutParams(0, -2, 1f))
+        addView(body(end, size = 12f).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
+    }
+
+    private fun sampleBitmap(): Bitmap {
+        val bmp = Bitmap.createBitmap(480, 160, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawRect(0f, 0f, 480f, 160f, Paint().apply {
+            shader = LinearGradient(0f, 0f, 480f, 160f, 0xFFFB7185.toInt(), 0xFFF59E0B.toInt(), Shader.TileMode.CLAMP)
+        })
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = 0xFF1E3A8A.toInt(); c.drawCircle(110f, 80f, 55f, p)
+        p.color = 0xFFFFFFFF.toInt(); c.drawRect(220f, 40f, 420f, 70f, p)
+        p.color = 0xFF14532D.toInt(); c.drawRect(220f, 95f, 360f, 120f, p)
+        return bmp
     }
 
     // ---------------------------------------------------------------- parent PIN
 
-    private fun withPin(onCancel: () -> Unit = {}, action: () -> Unit) {
+    private fun hasPin() = !PolicyStore.prefs(this).getString(PolicyStore.KEY_PIN, null).isNullOrEmpty()
+
+    /** Runs [action] if no PIN is set or the right PIN is entered (once per visit). */
+    private fun guarded(onDenied: () -> Unit = { build() }, action: () -> Unit) {
+        if (!hasPin() || unlocked) { action(); return }
         val pin = PolicyStore.prefs(this).getString(PolicyStore.KEY_PIN, null)
-        if (pin.isNullOrEmpty()) { action(); return }
         val field = pinField()
         AlertDialog.Builder(this)
             .setTitle("הקלד קוד הורים")
-            .setView(field)
+            .setView(FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field) })
             .setPositiveButton("אישור") { _, _ ->
-                if (field.text.toString() == pin) action()
-                else { Toast.makeText(this, "קוד שגוי", Toast.LENGTH_SHORT).show(); onCancel() }
+                if (field.text.toString() == pin) { unlocked = true; action() }
+                else { Toast.makeText(this, "קוד שגוי", Toast.LENGTH_SHORT).show(); onDenied() }
             }
-            .setNegativeButton("ביטול") { _, _ -> onCancel() }
+            .setNegativeButton("ביטול") { _, _ -> onDenied() }
+            .setCancelable(false)
             .show()
     }
 
-    private fun setPin() = withPin {
+    private fun setPin() {
         val field = pinField()
         AlertDialog.Builder(this)
             .setTitle("קוד חדש (השאר ריק כדי לבטל נעילה)")
-            .setView(field)
+            .setView(FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field) })
             .setPositiveButton("שמור") { _, _ ->
                 PolicyStore.prefs(this).edit().putString(PolicyStore.KEY_PIN, field.text.toString()).apply()
-                Toast.makeText(this, "נשמר", Toast.LENGTH_SHORT).show()
+                unlocked = true
+                Toast.makeText(this, if (field.text.isEmpty()) "הנעילה בוטלה" else "הקוד נשמר", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("ביטול", null)
             .show()
@@ -210,7 +490,10 @@ class MainActivity : Activity() {
 
     private fun pinField() = EditText(this).apply {
         inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-        layoutParams = LinearLayout.LayoutParams(-1, -2)
-        setPadding(dp(20), dp(12), dp(20), dp(12))
+    }
+
+    companion object {
+        private val IMAGE_CATEGORIES = setOf("nudity", "sexual_suggestive", "immodest_ads")
+        private const val PARENT_MESSAGE = "התוכן הוסתר כי הוריך הגבילו תוכן זה"
     }
 }
