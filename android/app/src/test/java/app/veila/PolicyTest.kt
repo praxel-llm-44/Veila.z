@@ -50,9 +50,9 @@ class PolicyTest {
     @Test fun badTimesFallBack() = assertEquals(21 * 60, Bedtime.parse("99:00", 21 * 60))
 
     @Test fun presetsAreRecognised() {
-        val kids = MainActivity.PRESETS.first { it.first == "kids" }.third(Policy.DEFAULT)
+        val kids = SettingsEditor.PRESETS.first { it.first == "kids" }.third(Policy.DEFAULT)
         assertTrue(kids.sameRules(kids.copy(blockedKeywords = listOf("x"))))
         assertFalse(kids.sameRules(Policy.DEFAULT))
-        assertTrue(Policy.DEFAULT.sameRules(MainActivity.PRESETS.first { it.first == "recommended" }.third(Policy.DEFAULT)))
+        assertTrue(Policy.DEFAULT.sameRules(SettingsEditor.PRESETS.first { it.first == "recommended" }.third(Policy.DEFAULT)))
     }
 }

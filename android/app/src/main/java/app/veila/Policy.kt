@@ -197,8 +197,24 @@ object PolicyStore {
     const val KEY_LOCK_UNTIL = "lock_until"
     const val KEY_LAST_SYNC = "last_sync"
     const val KEY_REMOTE_VERSION = "remote_version"
+    /** Extra time from a parent: time limits are paused until then. */
+    const val KEY_PASS_UNTIL = "pass_until"
+    /** "child" when this device belongs to a child profile, "self" for a self-mode user. */
+    const val KEY_DEVICE_KIND = "device_kind"
+    const val KEY_CHILD_NAME = "child_name"
+    const val KEY_CHILD_ID = "child_id"
+    /** A parent signed in on this child device: Veila's own settings screens stay open until then. */
+    const val KEY_PARENT_UNLOCK_UNTIL = "parent_unlock_until"
+    /** The signed-in account on this device (parent or self user), as JSON. */
+    const val KEY_SESSION = "session"
+    const val KEY_ACCOUNT_TYPE = "account_type"
 
     fun isManaged(ctx: Context) = !prefs(ctx).getString(KEY_DEVICE_TOKEN, null).isNullOrEmpty()
+
+    /** A child's device: the app is locked and only a parent can change anything. */
+    fun isChildDevice(ctx: Context) = isManaged(ctx) && prefs(ctx).getString(KEY_DEVICE_KIND, "child") == "child"
+
+    fun parentUnlocked(ctx: Context) = prefs(ctx).getLong(KEY_PARENT_UNLOCK_UNTIL, 0) > System.currentTimeMillis()
 
     fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 

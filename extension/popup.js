@@ -8,7 +8,7 @@ async function render() {
   const stats = `<div class="stats"><div><b>${Math.round(total / 60)} דק׳</b><span class="muted">זמן מסך היום</span></div><div><b>${s.blocked || 0}</b><span class="muted">תכנים הוסתרו</span></div></div>`;
   if (!s.token) {
     h(`<div class="ok">● Veila פעילה בדפדפן הזה</div>${stats}
-      <p class="muted">חיבור להורה: בלוח ההורים לוחצים "הוסף מכשיר" ומקלידים כאן את הקוד.</p>
+      <p class="muted">חיבור להורה: בחשבון ההורה בוחרים ילד, לוחצים "חבר מכשיר" ומקלידים כאן את הקוד.</p>
       <input id="code" placeholder="קוד, למשל K7M2Q9TX" dir="ltr">
       <input id="name" placeholder="שם המחשב, למשל: המחשב של דניאל">
       <button class="primary" id="pair">חבר להורה</button><p id="msg" class="muted"></p>`);

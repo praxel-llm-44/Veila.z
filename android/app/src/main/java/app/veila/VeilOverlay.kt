@@ -222,6 +222,7 @@ class VeilOverlay(private val service: AccessibilityService) {
         })
         val sub = when (category) {
             "bedtime", "daily", "applimit", "lock" -> "שיחות טלפון ומסך הבית זמינים תמיד."
+            "guard" -> "רק הורה יכול לשנות את ההגדרות של Veila במכשיר הזה."
             else -> PolicyStore.load(service).blockMessageHe
         }
         col.addView(TextView(service).apply {
@@ -232,6 +233,28 @@ class VeilOverlay(private val service: AccessibilityService) {
             setPadding(0, dp(10), 0, dp(28))
         })
         col.addView(pill("למסך הבית", big = true) { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) })
+        // On a child's device the parent can sign in right here to give more time or change settings.
+        if (PolicyStore.isChildDevice(service)) {
+            col.addView(TextView(service).apply {
+                text = "הורה? התחבר כדי לתת עוד זמן"
+                setTextColor(Color.rgb(242, 245, 243))
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setPadding(dp(20), dp(10), dp(20), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(999).toFloat()
+                    setStroke(dp(1), Color.argb(60, 255, 255, 255))
+                }
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(14) }
+                setOnClickListener {
+                    service.startActivity(
+                        android.content.Intent(service, MainActivity::class.java)
+                            .putExtra(MainActivity.EXTRA_PARENT_LOGIN, true)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP),
+                    )
+                }
+            })
+        }
         root.addView(col, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         return root
     }

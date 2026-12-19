@@ -1,0 +1,374 @@
+import { createHash, randomBytes } from "node:crypto";
+import { db, emailOf, eq, HttpError, userFromToken, type AuthUser } from "./supabase";
+import { isLooser, ReportSchema, settingsFor, SettingsSchema, type Preset, type Report, type Settings } from "./settings";
+
+/* Accounts, families, children and devices, stored in Supabase. Only this server touches the tables. */
+
+export type Profile = {
+  user_id: string;
+  name: string;
+  account_type: "parent" | "self";
+  family_id: string | null;
+  plan: string;
+  trial_ends_at: string;
+  created_at: string;
+};
+export type Child = {
+  id: string;
+  family_id: string;
+  name: string;
+  kind: "child" | "self";
+  color: string;
+  settings: Settings;
+  version: number;
+  lock_until: string | null;
+  pass_until: string | null;
+  pending: Settings | null;
+  pending_at: string | null;
+  created_at: string;
+};
+export type DeviceRow = {
+  id: string;
+  child_id: string;
+  family_id: string;
+  token_hash: string;
+  name: string;
+  platform: "android" | "browser";
+  report: Report;
+  last_seen: string;
+  created_at: string;
+};
+
+const SELF_COOLDOWN_MS = 60 * 60 * 1000;
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const DEVICE_CODE_TTL = 24 * 60 * 60 * 1000;
+const PARENT_CODE_TTL = 7 * 24 * 60 * 60 * 1000;
+const COLORS = ["#c6f432", "#7cc8ff", "#ff9f7c", "#c79bff", "#ffd36b", "#6be3c0"];
+
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const ms = (t: string | null) => (t ? Date.parse(t) : 0);
+const iso = (n: number) => new Date(n).toISOString();
+const bearer = (req: Request) => (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+
+function newCode(len = 8) {
+  const bytes = randomBytes(len);
+  return Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
+}
+
+/* ------------------------------------------------------------------ users */
+
+export type Session = { user: AuthUser; profile: Profile | null };
+
+export async function requireUser(req: Request, token = bearer(req)): Promise<Session> {
+  const user = await userFromToken(token);
+  if (!user) throw new HttpError(401, "צריך להתחבר מחדש");
+  const profile = await db.one<Profile>("profiles", `user_id=${eq(user.id)}`);
+  return { user, profile };
+}
+
+export async function requireFamily(req: Request): Promise<Session & { profile: Profile; familyId: string }> {
+  const s = await requireUser(req);
+  if (!s.profile?.family_id) throw new HttpError(409, "החשבון עוד לא הוגדר");
+  return { ...s, profile: s.profile, familyId: s.profile.family_id };
+}
+
+/** First run after sign-up: the user picks a name and whether Veila is for their children or for themselves. */
+export async function setupAccount(user: AuthUser, name: string, type: "parent" | "self"): Promise<void> {
+  const existing = await db.one<Profile>("profiles", `user_id=${eq(user.id)}`);
+  if (existing?.family_id) {
+    await db.update("profiles", `user_id=${eq(user.id)}`, { name });
+    return;
+  }
+  const [family] = await db.insert<{ id: string }>("families", { name: name ? `המשפחה של ${name}` : "" });
+  await db.upsert("profiles", { user_id: user.id, name, account_type: type, family_id: family.id });
+  await db.insert("family_members", { family_id: family.id, user_id: user.id, role: "owner" });
+  if (type === "self") {
+    await db.insert("children", { family_id: family.id, name: name || "אני", kind: "self", color: COLORS[0], settings: settingsFor("self") });
+  }
+  await log(family.id, null, "account", type === "self" ? "החשבון נוצר (שימוש עצמי)" : "החשבון נוצר");
+}
+
+export async function updateProfile(userId: string, patch: { name?: string }) {
+  if (patch.name !== undefined) await db.update("profiles", `user_id=${eq(userId)}`, { name: patch.name });
+}
+
+/* ------------------------------------------------------------------ overview */
+
+export async function overview(s: Session) {
+  if (!s.profile?.family_id) return { user: { id: s.user.id, email: s.user.email }, profile: s.profile, family: null };
+  const fid = s.profile.family_id;
+  const [family, members, children, devices, activity] = await Promise.all([
+    db.one<{ id: string; name: string }>("families", `id=${eq(fid)}`),
+    db.select<{ user_id: string; role: string; created_at: string }>("family_members", `family_id=${eq(fid)}&order=created_at`),
+    db.select<Child>("children", `family_id=${eq(fid)}&order=created_at`),
+    db.select<DeviceRow>("devices", `family_id=${eq(fid)}&order=created_at`),
+    db.select<{ id: number; child_id: string | null; kind: string; detail: string; created_at: string }>(
+      "activity",
+      `family_id=${eq(fid)}&order=created_at.desc&limit=40`,
+    ),
+  ]);
+  const ids = members.map((m) => m.user_id);
+  const profiles = ids.length
+    ? await db.select<Profile>("profiles", `user_id=in.(${ids.map(encodeURIComponent).join(",")})`)
+    : [];
+  const people = await Promise.all(
+    members.map(async (m) => ({
+      user_id: m.user_id,
+      role: m.role,
+      name: profiles.find((p) => p.user_id === m.user_id)?.name ?? "",
+      email: m.user_id === s.user.id ? s.user.email : await emailOf(m.user_id),
+      me: m.user_id === s.user.id,
+    })),
+  );
+  const fresh = await Promise.all(children.map(applyDuePending));
+  return {
+    user: { id: s.user.id, email: s.user.email },
+    profile: s.profile,
+    family: { id: fid, name: family?.name ?? "", members: people },
+    children: fresh.map((c) => publicChild(c, devices.filter((d) => d.child_id === c.id))),
+    activity,
+  };
+}
+
+export function publicChild(c: Child, devices: DeviceRow[]) {
+  const now = Date.now();
+  return {
+    id: c.id,
+    name: c.name,
+    kind: c.kind,
+    color: c.color,
+    settings: c.settings,
+    version: c.version,
+    lock_until: ms(c.lock_until) > now ? ms(c.lock_until) : 0,
+    pass_until: ms(c.pass_until) > now ? ms(c.pass_until) : 0,
+    pending: c.pending,
+    pending_at: c.pending ? ms(c.pending_at) : 0,
+    devices: devices.map(publicDevice),
+  };
+}
+
+export function publicDevice(d: DeviceRow) {
+  return { id: d.id, name: d.name, platform: d.platform, report: d.report, last_seen: ms(d.last_seen) };
+}
+
+async function log(familyId: string, childId: string | null, kind: string, detail: string) {
+  try {
+    await db.insert("activity", { family_id: familyId, child_id: childId, kind, detail });
+  } catch (e) {
+    console.error("activity", e);
+  }
+}
+
+/* ------------------------------------------------------------------ children */
+
+export async function createChild(familyId: string, name: string, preset: Preset) {
+  const count = (await db.select<{ id: string }>("children", `family_id=${eq(familyId)}&select=id`)).length;
+  if (count >= 12) throw new HttpError(400, "אפשר עד 12 פרופילים");
+  const [c] = await db.insert<Child>("children", {
+    family_id: familyId,
+    name,
+    kind: "child",
+    color: COLORS[count % COLORS.length],
+    settings: settingsFor(preset),
+  });
+  await log(familyId, c.id, "child", `נוסף פרופיל: ${name}`);
+  return publicChild(c, []);
+}
+
+export async function ownedChild(familyId: string, id: string): Promise<Child> {
+  const c = await db.one<Child>("children", `id=${eq(id)}&family_id=${eq(familyId)}`);
+  if (!c) throw new HttpError(404, "הפרופיל לא נמצא");
+  return c;
+}
+
+/** Self mode: changes that protect less wait an hour; this applies them once the hour has passed. */
+async function applyDuePending(c: Child): Promise<Child> {
+  if (!c.pending || ms(c.pending_at) > Date.now()) return c;
+  const [u] = await db.update<Child>("children", `id=${eq(c.id)}`, {
+    settings: c.pending,
+    version: c.version + 1,
+    pending: null,
+    pending_at: null,
+  });
+  await log(c.family_id, c.id, "settings", "השינויים שהמתינו שעה נכנסו לתוקף");
+  return u ?? c;
+}
+
+export type ChildPatch = {
+  name?: string;
+  color?: string;
+  settings?: Settings;
+  lock_minutes?: number; // 0 unlocks
+  pass_minutes?: number; // extra time: time limits are suspended; 0 ends it
+  cancel_pending?: boolean;
+};
+
+export async function updateChild(familyId: string, id: string, patch: ChildPatch, who: string) {
+  const c = await applyDuePending(await ownedChild(familyId, id));
+  const row: Record<string, unknown> = {};
+  const now = Date.now();
+  let note = "";
+  if (patch.name !== undefined && patch.name !== c.name) row.name = patch.name;
+  if (patch.color !== undefined) row.color = patch.color;
+  if (patch.lock_minutes !== undefined) {
+    row.lock_until = patch.lock_minutes > 0 ? iso(now + patch.lock_minutes * 60_000) : null;
+    if (patch.lock_minutes > 0) row.pass_until = null;
+    await log(familyId, id, "lock", patch.lock_minutes > 0 ? `${who} נעל את המכשיר ל-${patch.lock_minutes} דקות` : `${who} ביטל את הנעילה`);
+  }
+  if (patch.pass_minutes !== undefined) {
+    const base = Math.max(now, ms(c.pass_until));
+    row.pass_until = patch.pass_minutes > 0 ? iso(base + patch.pass_minutes * 60_000) : null;
+    if (patch.pass_minutes > 0) row.lock_until = null;
+    await log(familyId, id, "pass", patch.pass_minutes > 0 ? `${who} נתן עוד ${patch.pass_minutes} דקות` : `${who} סיים את הזמן הנוסף`);
+  }
+  if (patch.cancel_pending) {
+    row.pending = null;
+    row.pending_at = null;
+  }
+  if (patch.settings) {
+    const next = SettingsSchema.parse(patch.settings);
+    if (c.kind === "self" && isLooser(c.settings, next)) {
+      row.pending = next;
+      row.pending_at = iso(now + SELF_COOLDOWN_MS);
+      note = "pending";
+      await log(familyId, id, "settings", "הקלה בהגנה נשמרה ותיכנס לתוקף בעוד שעה");
+    } else {
+      row.settings = next;
+      row.version = c.version + 1;
+      row.pending = null;
+      row.pending_at = null;
+      await log(familyId, id, "settings", `${who} עדכן את ההגדרות`);
+    }
+  }
+  const updated = Object.keys(row).length ? (await db.update<Child>("children", `id=${eq(id)}`, row))[0] : c;
+  const devices = await db.select<DeviceRow>("devices", `child_id=${eq(id)}`);
+  return { child: publicChild(updated, devices), note };
+}
+
+export async function deleteChild(familyId: string, id: string) {
+  const c = await ownedChild(familyId, id);
+  await db.remove("children", `id=${eq(c.id)}`);
+  await log(familyId, null, "child", `הפרופיל ${c.name} נמחק`);
+}
+
+/* ------------------------------------------------------------------ codes */
+
+export async function deviceCode(familyId: string, childId: string) {
+  await ownedChild(familyId, childId);
+  await db.remove("codes", `expires_at=lt.${encodeURIComponent(iso(Date.now()))}`);
+  const code = newCode();
+  await db.insert("codes", { code, kind: "device", family_id: familyId, child_id: childId, expires_at: iso(Date.now() + DEVICE_CODE_TTL) });
+  return { code, expires_at: Date.now() + DEVICE_CODE_TTL };
+}
+
+export async function parentInvite(familyId: string) {
+  const code = newCode();
+  await db.insert("codes", { code, kind: "parent", family_id: familyId, expires_at: iso(Date.now() + PARENT_CODE_TTL) });
+  return { code, expires_at: Date.now() + PARENT_CODE_TTL };
+}
+
+const normCode = (c: string) => c.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+async function takeCode(raw: string, kind: "device" | "parent") {
+  const code = normCode(raw);
+  const row = await db.one<{ code: string; family_id: string; child_id: string | null; expires_at: string }>(
+    "codes",
+    `code=${eq(code)}&kind=${eq(kind)}`,
+  );
+  if (!row || ms(row.expires_at) < Date.now()) return null;
+  return row;
+}
+
+/** Another parent joins the family with an invite code. Their own empty family (if any) is dropped. */
+export async function joinFamily(s: Session, raw: string) {
+  const row = await takeCode(raw, "parent");
+  if (!row) throw new HttpError(404, "הקוד לא נמצא או שפג תוקפו");
+  const old = s.profile?.family_id;
+  if (old === row.family_id) return;
+  if (old) {
+    const kids = await db.select<{ id: string }>("children", `family_id=${eq(old)}&select=id`);
+    const members = await db.select<{ user_id: string }>("family_members", `family_id=${eq(old)}`);
+    if (kids.length && members.length <= 1) throw new HttpError(409, "יש לך כבר פרופילים בחשבון. מחק אותם לפני שמצטרפים למשפחה אחרת.");
+    await db.remove("family_members", `family_id=${eq(old)}&user_id=${eq(s.user.id)}`);
+    if (members.length <= 1) await db.remove("families", `id=${eq(old)}`);
+  }
+  await db.upsert("profiles", { user_id: s.user.id, family_id: row.family_id, account_type: "parent", name: s.profile?.name ?? "" });
+  await db.upsert("family_members", { family_id: row.family_id, user_id: s.user.id, role: "parent" });
+  await db.remove("codes", `code=${eq(row.code)}`);
+  await log(row.family_id, null, "member", `${s.profile?.name || s.user.email} הצטרף כהורה`);
+}
+
+export async function removeMember(familyId: string, actor: string, userId: string) {
+  const members = await db.select<{ user_id: string; role: string }>("family_members", `family_id=${eq(familyId)}`);
+  const me = members.find((m) => m.user_id === actor);
+  if (actor !== userId && me?.role !== "owner") throw new HttpError(403, "רק בעל החשבון יכול להסיר הורה");
+  if (members.find((m) => m.user_id === userId)?.role === "owner") throw new HttpError(400, "אי אפשר להסיר את בעל החשבון");
+  await db.remove("family_members", `family_id=${eq(familyId)}&user_id=${eq(userId)}`);
+  await db.update("profiles", `user_id=${eq(userId)}`, { family_id: null });
+}
+
+/* ------------------------------------------------------------------ devices */
+
+export async function pairDevice(raw: string, name: string, platform: "android" | "browser") {
+  const row = await takeCode(raw, "device");
+  if (!row?.child_id) return null;
+  const secret = randomBytes(24).toString("base64url");
+  const [d] = await db.insert<DeviceRow>("devices", {
+    child_id: row.child_id,
+    family_id: row.family_id,
+    token_hash: sha(secret),
+    name: name || (platform === "browser" ? "מחשב" : "טלפון"),
+    platform,
+  });
+  await db.remove("codes", `code=${eq(row.code)}`);
+  const child = await db.one<Child>("children", `id=${eq(row.child_id)}`);
+  await log(row.family_id, row.child_id, "device", `${d.name} חובר ל${child?.name ?? "פרופיל"}`);
+  return { token: `${d.id}.${secret}`, child_name: child?.name ?? "", kind: child?.kind ?? "child" };
+}
+
+export async function authDevice(req: Request): Promise<DeviceRow | null> {
+  const [id, secret] = bearer(req).split(".");
+  if (!id || !secret || !/^[0-9a-f-]{36}$/.test(id)) return null;
+  const d = await db.one<DeviceRow>("devices", `id=${eq(id)}`);
+  return d && d.token_hash === sha(secret) ? d : null;
+}
+
+/** A device reports in and gets back its child's settings (when they changed), lock and extra time. */
+export async function syncDevice(d: DeviceRow, raw: unknown) {
+  const parsed = ReportSchema.safeParse(raw);
+  const report = parsed.success ? parsed.data : {};
+  let c = await db.one<Child>("children", `id=${eq(d.child_id)}`);
+  if (!c) return null;
+  c = await applyDuePending(c);
+  await db.update("devices", `id=${eq(d.id)}`, { report: { ...d.report, ...report }, last_seen: iso(Date.now()) });
+  const now = Date.now();
+  return {
+    version: c.version,
+    lock_until: ms(c.lock_until) > now ? ms(c.lock_until) : 0,
+    pass_until: ms(c.pass_until) > now ? ms(c.pass_until) : 0,
+    settings: report.version !== c.version ? c.settings : undefined,
+    name: d.name,
+    child_id: c.id,
+    child_name: c.name,
+    kind: c.kind,
+  };
+}
+
+/** A parent signs in on the child's device (e.g. from the block screen): may they manage this device? */
+export async function parentForDevice(d: DeviceRow, parentToken: string) {
+  const s = await requireUser(new Request("http://x"), parentToken);
+  if (s.profile?.family_id !== d.family_id) throw new HttpError(403, "החשבון הזה לא מנהל את המכשיר");
+  return s;
+}
+
+export async function removeDevice(familyId: string, id: string) {
+  const d = await db.one<DeviceRow>("devices", `id=${eq(id)}&family_id=${eq(familyId)}`);
+  if (!d) throw new HttpError(404, "המכשיר לא נמצא");
+  await db.remove("devices", `id=${eq(id)}`);
+  await log(familyId, d.child_id, "device", `${d.name} נותק`);
+}
+
+export async function renameDevice(familyId: string, id: string, name: string) {
+  const [d] = await db.update<DeviceRow>("devices", `id=${eq(id)}&family_id=${eq(familyId)}`, { name });
+  if (!d) throw new HttpError(404, "המכשיר לא נמצא");
+}
