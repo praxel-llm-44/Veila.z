@@ -18,9 +18,10 @@ import android.widget.TextView
 
 /**
  * Draws "veils" over regions of the screen, in three styles:
- *  - image: a heavily blurred copy of what is underneath, a dark tint and a small Veila card;
+ *  - image ("blur"): a smooth blur of what is underneath with a small shield badge;
  *  - text: a neat rounded chip in the page's own colour, like a redacted line;
- *  - full screen: an opaque Veila screen with a message and a way home.
+ *  - full screen ("block"): a solid screen (black, gray or white) with what was blocked,
+ *    a way home and, on a child's device, a way to ask the parent.
  *
  * Uses TYPE_ACCESSIBILITY_OVERLAY windows, which need no extra permission and appear
  * above every app. Each veil is its own touchable window so hidden content cannot be tapped.
@@ -52,10 +53,10 @@ class VeilOverlay(private val service: AccessibilityService) {
         add(key, rect, veil)
     }
 
-    /** Whole-screen veil: blocked app or site, time limit, bedtime, parent lock. */
-    fun showFull(key: String, rect: Rect, category: String, message: String) {
+    /** Whole-screen block: blocked content, app or site, time limit, bedtime, parent lock. */
+    fun showFull(key: String, rect: Rect, category: String, message: String, request: Pair<String, String>?, onHome: () -> Unit) {
         if (key in veils) return
-        add(key, rect, Veil(Rect(rect), category, fullView(message, category)))
+        add(key, rect, Veil(Rect(rect), category, fullView(message, category, request, onHome)))
     }
 
     /** Gives text veils drawn with the fallback colour the page's real colour. */
@@ -144,12 +145,13 @@ class VeilOverlay(private val service: AccessibilityService) {
         (Color.blue(a) * (1 - t) + Color.blue(b) * t).toInt(),
     )
 
+    /** "Blur" veil: a smooth blur of what is underneath, a light tint and a small shield badge. */
     private fun imageView(rect: Rect, message: String, backdrop: Bitmap?): View {
         val root = FrameLayout(service)
         val strength = PolicyStore.blurStrength(service).coerceIn(0, 100)
         val opaque = strength >= 100 || backdrop == null
         if (!opaque) {
-            heavyBlur(backdrop!!, rect, strength)?.let { bmp ->
+            Blur.region(backdrop!!, rect, strength)?.let { bmp ->
                 root.addView(ImageView(service).apply {
                     setImageBitmap(bmp)
                     scaleType = ImageView.ScaleType.FIT_XY
@@ -157,99 +159,85 @@ class VeilOverlay(private val service: AccessibilityService) {
             }
         }
         root.addView(View(service).apply {
-            setBackgroundColor(if (opaque) BG else Color.argb(tintAlpha(strength), 7, 9, 10))
+            setBackgroundColor(if (opaque) BG else Color.argb(tintAlpha(strength), 12, 14, 16))
         }, FrameLayout.LayoutParams(-1, -1))
         root.background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(BG) }
         root.clipToOutline = true
-
-        val roomy = rect.width() >= dp(170) && rect.height() >= dp(110)
-        val card = LinearLayout(service).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
-                setColor(Color.argb(225, 12, 14, 15))
-                setStroke(dp(1), Color.argb(90, 181, 242, 61))
-            }
-        }
-        card.addView(logo(if (roomy) 30 else 22))
-        if (roomy) {
-            card.addView(TextView(service).apply {
-                text = message
-                setTextColor(Color.rgb(235, 240, 236))
-                textSize = 13f
-                gravity = Gravity.CENTER
-                setPadding(0, dp(8), 0, dp(10))
-            })
-            card.addView(pill("חזור") { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) })
-        }
-        root.addView(card, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply {
-            setMargins(dp(8), dp(8), dp(8), dp(8))
-        })
+        root.contentDescription = message
+        // A small badge, so it is clear the blur is deliberate.
+        val big = rect.width() >= dp(140) && rect.height() >= dp(90)
+        root.addView(TextView(service).apply {
+            text = if (big) "🛡 מוסתר" else "🛡"
+            textSize = if (big) 12f else 10f
+            setTextColor(Color.rgb(236, 240, 237))
+            includeFontPadding = false
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(Color.argb(150, 10, 12, 14)) }
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         return root
     }
 
-    private fun fullView(message: String, category: String): View {
-        val root = FrameLayout(service).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.rgb(16, 20, 14), BG, BG),
-            )
-        }
+    /**
+     * The block screen: a solid screen in the colour the parent chose, what was blocked, a button
+     * back to the home screen and, on a child's device, a way to ask the parent.
+     * [request] is (kind, target) for the parent request, or null.
+     */
+    private fun fullView(message: String, category: String, request: Pair<String, String>?, onHome: () -> Unit): View {
+        val color = PolicyStore.blockColor(service)
+        val bg = when (color) { "white" -> Color.rgb(246, 247, 245); "gray" -> Color.rgb(58, 61, 64); else -> Color.rgb(5, 6, 7) }
+        val light = color == "white"
+        val textMain = if (light) Color.rgb(20, 24, 27) else Color.rgb(242, 245, 243)
+        val textSub = if (light) Color.argb(170, 20, 24, 27) else Color.argb(185, 242, 245, 243)
+        val root = FrameLayout(service).apply { setBackgroundColor(bg) }
         val col = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(32), 0, dp(32), 0)
+            setPadding(dp(30), 0, dp(30), 0)
         }
-        col.addView(logo(84))
-        col.addView(TextView(service).apply {
-            text = "Veila"
-            setTextColor(LIME)
-            textSize = 15f
-            paint.isFakeBoldText = true
-            letterSpacing = 0.12f
-            gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(18))
-        })
+        col.addView(logo(64))
         col.addView(TextView(service).apply {
             text = message
-            setTextColor(Color.rgb(242, 245, 243))
-            textSize = 20f
+            setTextColor(textMain)
+            textSize = 22f
             paint.isFakeBoldText = true
             gravity = Gravity.CENTER
             setLineSpacing(0f, 1.15f)
+            setPadding(0, dp(20), 0, 0)
         })
         val sub = when (category) {
             "bedtime", "daily", "applimit", "lock" -> "שיחות טלפון ומסך הבית זמינים תמיד."
             "guard" -> "רק הורה יכול לשנות את ההגדרות של Veila במכשיר הזה."
-            else -> PolicyStore.load(service).blockMessageHe
+            "app", "domain" -> if (PolicyStore.isChildDevice(service)) "ההורים חסמו את זה במכשיר הזה." else ""
+            else -> Policy.CATEGORY_LABELS[category]?.let { "סוג התוכן: $it" } ?: ""
         }
-        col.addView(TextView(service).apply {
+        if (sub.isNotEmpty()) col.addView(TextView(service).apply {
             text = sub
-            setTextColor(Color.rgb(152, 162, 157))
-            textSize = 14f
+            setTextColor(textSub)
+            textSize = 15f
             gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(28))
+            setPadding(0, dp(10), 0, 0)
         })
-        col.addView(pill("למסך הבית", big = true) { service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) })
-        // On a child's device the parent can sign in right here to give more time or change settings.
+        col.addView(pill("חזרה למסך הבית", big = true) { onHome() }.apply {
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(30) }
+        })
         if (PolicyStore.isChildDevice(service)) {
             col.addView(TextView(service).apply {
-                text = "הורה? התחבר כדי לתת עוד זמן"
-                setTextColor(Color.rgb(242, 245, 243))
-                textSize = 14f
+                text = if (request != null) "🙋 להסרת המגבלה: קבלת רשות מההורה" else "🔑 הורה? הקלידו קוד הורה"
+                setTextColor(textMain)
+                textSize = 15f
                 gravity = Gravity.CENTER
-                setPadding(dp(20), dp(10), dp(20), dp(10))
+                setPadding(dp(22), dp(12), dp(22), dp(12))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(999).toFloat()
-                    setStroke(dp(1), Color.argb(60, 255, 255, 255))
+                    setStroke(dp(1), if (light) Color.argb(70, 0, 0, 0) else Color.argb(80, 255, 255, 255))
                 }
                 layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(14) }
                 setOnClickListener {
                     service.startActivity(
                         android.content.Intent(service, MainActivity::class.java)
-                            .putExtra(MainActivity.EXTRA_PARENT_LOGIN, true)
+                            .putExtra(MainActivity.EXTRA_ASK_PARENT, true)
+                            .putExtra(MainActivity.EXTRA_REQUEST_KIND, request?.first.orEmpty())
+                            .putExtra(MainActivity.EXTRA_REQUEST_TARGET, request?.second.orEmpty())
                             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP),
                     )
                 }
@@ -279,23 +267,9 @@ class VeilOverlay(private val service: AccessibilityService) {
         setOnClickListener { onClick() }
     }
 
-    /**
-     * Cheap, strong blur: shrink the region to a few pixels and let bilinear scaling smear it.
-     * [strength] 0..99 maps to a shrink factor of 12x..90x.
-     */
-    private fun heavyBlur(screen: Bitmap, rect: Rect, strength: Int): Bitmap? {
-        val r = Rect(rect)
-        if (!r.intersect(0, 0, screen.width, screen.height) || r.width() < 2 || r.height() < 2) return null
-        val crop = Bitmap.createBitmap(screen, r.left, r.top, r.width(), r.height())
-        val factor = 12 + strength * 78 / 100
-        val tiny = Bitmap.createScaledBitmap(crop, maxOf(2, r.width() / factor), maxOf(2, r.height() / factor), true)
-        crop.recycle()
-        return tiny
-    }
-
     companion object {
-        /** Dark tint over the blur: light at low strength, almost black near the top. */
-        fun tintAlpha(strength: Int) = 40 + strength * 200 / 100
+        /** Tint over the blur: barely there at low strength, darker near the top. */
+        fun tintAlpha(strength: Int) = 20 + strength * 120 / 100
 
         val LIME = Color.rgb(181, 242, 61)
         val BG = Color.rgb(7, 9, 10)

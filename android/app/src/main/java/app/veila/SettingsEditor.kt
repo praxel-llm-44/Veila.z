@@ -31,23 +31,27 @@ import app.veila.Ui.title
 import org.json.JSONObject
 
 /** A child's (or the self user's) settings while they are being edited, in the server's shape. */
-class Draft(var policy: Policy, var blur: Int, var speed: Int, var pin: String) {
+class Draft(var policy: Policy, var blur: Int, var speed: Int, var pin: String, var blockColor: String = "black") {
     fun toJson(): JSONObject = JSONObject()
         .put("policy", policy.toJson())
         .put("blur", blur.coerceIn(0, 100))
         .put("speed", speed.coerceIn(0, 3))
         .put("pin", pin.filter(Char::isDigit).take(12))
+        .put("block_color", blockColor.takeIf { it in BLOCK_COLORS } ?: "black")
 
-    fun copy() = Draft(policy, blur, speed, pin)
+    fun copy() = Draft(policy, blur, speed, pin, blockColor)
     fun same(o: Draft) = toJson().toString() == o.toJson().toString()
 
     companion object {
         fun fromJson(o: JSONObject) = Draft(
             Policy.fromJson(o.optJSONObject("policy") ?: JSONObject()),
             o.optInt("blur", 70),
-            o.optInt("speed", 1),
+            o.optInt("speed", 2),
             o.optString("pin", ""),
+            o.optString("block_color", "black").takeIf { it in BLOCK_COLORS } ?: "black",
         )
+
+        val BLOCK_COLORS = setOf("black", "gray", "white")
     }
 }
 
@@ -80,6 +84,8 @@ class SettingsEditor(
         root.addView(wordsCard())
         root.addView(sitesCard())
         if (!browserOnly) root.addView(appsCard())
+        root.addView(speedCard())
+        root.addView(blockScreenCard(p))
         root.addView(displayCard(p))
     }
 
@@ -119,7 +125,7 @@ class SettingsEditor(
 
     private fun categoriesCard(p: Policy) = a.card().apply {
         addView(a.title("מה לחסום", 18f))
-        addView(a.body("🖼 = מזוהה גם בתמונות ובסרטונים בבינה מלאכותית בתוך המכשיר. השאר לפי מילים."))
+        addView(a.body("חסום = מסך חסימה מלא עם כפתור חזרה למסך הבית. טשטש = רק התמונה מטושטשת. 🖼 = מזוהה גם בתמונות ובסרטונים."))
         val options = listOf(Action.BLOCK to "חסום", Action.BLUR to "טשטש", Action.ALLOW to "מותר")
         for ((key, labelText) in Policy.CATEGORY_LABELS) {
             val row = LinearLayout(a).apply {
@@ -293,9 +299,47 @@ class SettingsEditor(
 
     // ---------------------------------------------------------------- display
 
+    private fun speedCard() = a.card().apply {
+        addView(a.title("⚡ מהירות החסימה", 18f))
+        addView(a.body("כמה מהר Veila מזהה ומסתירה תוכן חדש על המסך. מהיר יותר צורך קצת יותר סוללה.", size = 13f))
+        val names = listOf("חיסכון" to "כשנייה", "רגיל" to "חצי שנייה", "מהיר" to "מומלץ", "מיידי" to "הכי מהיר")
+        fun note(i: Int) = "נבחר: ${names[i].first} (${names[i].second})"
+        val chosenLabel = a.body(note(draft.speed.coerceIn(0, 3)), size = 12f)
+        addView(segmented(names.mapIndexed { i, (n, _) -> i to n }, draft.speed.coerceIn(0, 3), stretch = true) { chosen ->
+            draft.speed = chosen; onChange(); chosenLabel.text = note(chosen)
+        })
+        addView(chosenLabel)
+    }
+
+    private fun blockScreenCard(p: Policy) = a.card().apply {
+        addView(a.title("מסך החסימה", 18f))
+        addView(a.body("מה שמופיע כשתוכן מוגדר \"חסום\": מסך בצבע אחיד, ההודעה, כפתור חזרה למסך הבית ובקשת רשות מההורה.", size = 13f))
+        addView(segmented(listOf("black" to "⬛ שחור", "gray" to "◼ אפור", "white" to "⬜ לבן"), draft.blockColor, stretch = true) { chosen ->
+            draft.blockColor = chosen; onChange(); fill()
+        })
+        val (bg, fg) = when (draft.blockColor) {
+            "white" -> Color.rgb(246, 247, 245) to Color.rgb(20, 24, 27)
+            "gray" -> Color.rgb(58, 61, 64) to Color.WHITE
+            else -> Color.rgb(5, 6, 7) to Color.rgb(242, 245, 243)
+        }
+        addView(LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(a.dp(14), a.dp(18), a.dp(14), a.dp(18))
+            background = GradientDrawable().apply { cornerRadius = a.dp(16).toFloat(); setColor(bg); setStroke(a.dp(1), Ui.LINE) }
+            addView(TextView(a).apply { text = p.blockMessageHe; setTextColor(fg); textSize = 16f; typeface = Ui.BOLD; gravity = Gravity.CENTER })
+            addView(TextView(a).apply {
+                text = "חזרה למסך הבית"; setTextColor(Ui.INK); typeface = Ui.BOLD; textSize = 13f
+                setPadding(a.dp(16), a.dp(7), a.dp(16), a.dp(7))
+                background = GradientDrawable().apply { cornerRadius = a.dp(999).toFloat(); setColor(Ui.LIME) }
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = a.dp(12) })
+            addView(TextView(a).apply { text = "🙋 להסרת המגבלה: קבלת רשות מההורה"; setTextColor(fg); textSize = 12f; alpha = 0.8f; setPadding(0, a.dp(8), 0, 0) })
+        }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, a.dp(8), 0, a.dp(4)) })
+    }
+
     private fun displayCard(p: Policy) = a.card().apply {
-        addView(a.title("תצוגה וביצועים", 18f))
-        addView(a.label("עוצמת הטשטוש"))
+        addView(a.title("טשטוש והודעה", 18f))
+        addView(a.label("עוצמת הטשטוש (לתוכן שמוגדר \"טשטש\")"))
         val blurLabel = a.body("")
         val preview = ImageView(a).apply { scaleType = ImageView.ScaleType.FIT_XY }
         val tint = View(a)
@@ -315,9 +359,8 @@ class SettingsEditor(
                 else -> "עדין ($v%)"
             }
             if (v >= 100) { preview.setImageDrawable(null); tint.setBackgroundColor(Ui.BG) } else {
-                val f = 12 + v * 78 / 100
-                preview.setImageBitmap(Bitmap.createScaledBitmap(sample, maxOf(2, sample.width / f), maxOf(2, sample.height / f), true))
-                tint.setBackgroundColor(Color.argb(VeilOverlay.tintAlpha(v), 7, 9, 10))
+                preview.setImageBitmap(Blur.region(sample, android.graphics.Rect(0, 0, sample.width, sample.height), v))
+                tint.setBackgroundColor(Color.argb(VeilOverlay.tintAlpha(v), 12, 14, 16))
             }
         }
         render(draft.blur)
@@ -325,13 +368,7 @@ class SettingsEditor(
         addView(blurLabel)
         addView(seek(100, draft.blur, { render(it) }) { draft.blur = it; onChange() })
 
-        addView(a.label("מהירות תגובה"))
-        val names = listOf("חיסכון בסוללה", "רגיל (מומלץ)", "מהיר", "מקסימלי, צורך יותר סוללה")
-        val speedLabel = a.body(names[draft.speed.coerceIn(0, 3)])
-        addView(speedLabel)
-        addView(seek(3, draft.speed, { speedLabel.text = names[it] }) { draft.speed = it; onChange() })
-
-        addView(a.label("הודעת החסימה"))
+        addView(a.label("ההודעה במסך החסימה"))
         val msg = a.input("הודעה שמופיעה על תוכן מוסתר").apply { setText(p.blockMessageHe) }
         msg.addTextChangedListener(object : android.text.TextWatcher {
             override fun afterTextChanged(s: android.text.Editable?) {

@@ -42,6 +42,34 @@ object RemoteSync {
         ))
     }
 
+    /** A parent typed the parent code on this device: checks it with the server. */
+    fun parentCheckPin(ctx: Context, pin: String): JSONObject {
+        val token = PolicyStore.prefs(ctx).getString(PolicyStore.KEY_DEVICE_TOKEN, null) ?: throw SyncError("unpaired")
+        return Account.call("POST", "$BASE/api/device/parent-check", JSONObject(), mapOf(
+            "Authorization" to "Bearer $token",
+            "X-Parent-Pin" to pin,
+        ))
+    }
+
+    /**
+     * A parent on this device (after the parent code): give time, lock, pause the filter or save
+     * settings for this child. An empty body returns the child's current settings.
+     */
+    fun manage(ctx: Context, pin: String, body: JSONObject): JSONObject {
+        val token = PolicyStore.prefs(ctx).getString(PolicyStore.KEY_DEVICE_TOKEN, null) ?: throw SyncError("unpaired")
+        return Account.call("POST", "$BASE/api/device/manage", body, mapOf(
+            "Authorization" to "Bearer $token",
+            "X-Parent-Pin" to pin,
+        ))
+    }
+
+    /** The block screen: asks the parent to allow something ("time", "site", "app", "content"). */
+    fun sendRequest(ctx: Context, kind: String, target: String): JSONObject {
+        val token = PolicyStore.prefs(ctx).getString(PolicyStore.KEY_DEVICE_TOKEN, null) ?: throw SyncError("unpaired")
+        return post("/api/device/request", token, JSONObject().put("kind", kind).put("target", target.take(120)))
+            .optJSONObject("request") ?: JSONObject()
+    }
+
     fun unpairLocally(ctx: Context) {
         PolicyStore.prefs(ctx).edit()
             .remove(PolicyStore.KEY_DEVICE_TOKEN)
@@ -52,6 +80,10 @@ object RemoteSync {
             .remove(PolicyStore.KEY_CHILD_NAME)
             .remove(PolicyStore.KEY_CHILD_ID)
             .remove(PolicyStore.KEY_PARENT_UNLOCK_UNTIL)
+            .remove(PolicyStore.KEY_FREE_UNTIL)
+            .remove(PolicyStore.KEY_PIN_HASH)
+            .remove(PolicyStore.KEY_PIN_SALT)
+            .remove(PolicyStore.KEY_REQUESTS)
             .apply()
     }
 
@@ -82,6 +114,12 @@ object RemoteSync {
         res.optString("name").takeIf { it.isNotEmpty() }?.let { edit.putString(PolicyStore.KEY_DEVICE_NAME, it) }
         edit.putLong(PolicyStore.KEY_LOCK_UNTIL, res.optLong("lock_until", 0))
         edit.putLong(PolicyStore.KEY_PASS_UNTIL, res.optLong("pass_until", 0))
+        edit.putLong(PolicyStore.KEY_FREE_UNTIL, res.optLong("free_until", 0))
+        res.optJSONObject("pin")?.let { pin ->
+            edit.putString(PolicyStore.KEY_PIN_HASH, pin.optString("hash")).putString(PolicyStore.KEY_PIN_SALT, pin.optString("salt"))
+        }
+        if (res.has("pin") && res.isNull("pin")) edit.remove(PolicyStore.KEY_PIN_HASH).remove(PolicyStore.KEY_PIN_SALT)
+        res.optJSONArray("requests")?.let { edit.putString(PolicyStore.KEY_REQUESTS, it.toString()) }
         res.optString("kind").takeIf { it.isNotEmpty() }?.let { edit.putString(PolicyStore.KEY_DEVICE_KIND, it) }
         res.optString("child_name").takeIf { it.isNotEmpty() }?.let { edit.putString(PolicyStore.KEY_CHILD_NAME, it) }
         res.optString("child_id").takeIf { it.isNotEmpty() }?.let { edit.putString(PolicyStore.KEY_CHILD_ID, it) }
@@ -92,6 +130,7 @@ object RemoteSync {
                 if (s.has("blur")) edit.putInt(PolicyStore.KEY_BLUR, s.optInt("blur", 70).coerceIn(0, 100))
                 if (s.has("speed")) edit.putInt(PolicyStore.KEY_SPEED, s.optInt("speed", 1).coerceIn(0, 3))
                 if (s.has("pin")) edit.putString(PolicyStore.KEY_PIN, s.optString("pin"))
+                edit.putString(PolicyStore.KEY_BLOCK_COLOR, s.optString("block_color", "black").takeIf { it in setOf("black", "gray", "white") } ?: "black")
                 edit.putInt(PolicyStore.KEY_REMOTE_VERSION, version)
             }
         }
@@ -113,6 +152,7 @@ object RemoteSync {
     }.getOrDefault(pkg)
 
     private fun post(path: String, token: String?, body: JSONObject): JSONObject {
+        if (Account.offlineForTests) throw SyncError("אין חיבור לאינטרנט")
         val c = URL(BASE + path).openConnection() as HttpURLConnection
         try {
             c.requestMethod = "POST"

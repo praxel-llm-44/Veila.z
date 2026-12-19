@@ -36,7 +36,9 @@ export const SettingsSchema = z.object({
   policy: DevicePolicySchema,
   blur: z.number().int().min(0).max(100),
   speed: z.number().int().min(0).max(3),
-  pin: z.string().regex(/^\d{0,12}$/),
+  pin: z.string().regex(/^\d{0,12}$/).optional().default(""),
+  /** The colour of the "this content is blocked" screen. */
+  block_color: z.enum(["black", "gray", "white"]).optional().default("black"),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
@@ -47,7 +49,7 @@ export function defaultSettings(): Settings {
     policy: {
       ...base,
       mode: "parent",
-      block_message_he: "התוכן הוסתר כי הוריך הגבילו תוכן זה",
+      block_message_he: "ההורים הגדירו שתוכן זה אסור",
       text_everywhere: false,
       bedtime: { enabled: false, start: "21:00", end: "07:00", days: [1, 2, 3, 4, 5, 6, 7] },
       daily_limit_min: 0,
@@ -55,8 +57,9 @@ export function defaultSettings(): Settings {
       always_allowed_apps: [],
     },
     blur: 70,
-    speed: 1,
+    speed: 2,
     pin: "",
+    block_color: "black",
   };
 }
 

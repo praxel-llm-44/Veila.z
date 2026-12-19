@@ -131,7 +131,7 @@ data class Policy(
             blockedApps = emptyList(),
             allowedApps = emptyList(),
             blockedKeywords = emptyList(),
-            blockMessageHe = "התוכן הוסתר כי הגדרת לחסום אותו",
+            blockMessageHe = "בחרת לחסום תוכן זה",
             summaryHe = "הגדרות ברירת מחדל: חסימת עירום, הימורים ופגיעה עצמית, וטשטוש תוכן חושפני ופרסומות לא צנועות.",
         )
 
@@ -208,6 +208,17 @@ object PolicyStore {
     /** The signed-in account on this device (parent or self user), as JSON. */
     const val KEY_SESSION = "session"
     const val KEY_ACCOUNT_TYPE = "account_type"
+    /** The parent code (salted hash from the server), checked on the device even offline. */
+    const val KEY_PIN_HASH = "pin_hash"
+    const val KEY_PIN_SALT = "pin_salt"
+    const val KEY_PIN_FAILS = "pin_fails"
+    const val KEY_PIN_BLOCK_UNTIL = "pin_block_until"
+    /** A parent paused content filtering until then (time limits still apply). */
+    const val KEY_FREE_UNTIL = "free_until"
+    /** "black", "gray" or "white": the colour of the block screen. */
+    const val KEY_BLOCK_COLOR = "block_color"
+    /** The device's recent requests to the parent, as a JSON array from the server. */
+    const val KEY_REQUESTS = "requests"
 
     fun isManaged(ctx: Context) = !prefs(ctx).getString(KEY_DEVICE_TOKEN, null).isNullOrEmpty()
 
@@ -215,6 +226,46 @@ object PolicyStore {
     fun isChildDevice(ctx: Context) = isManaged(ctx) && prefs(ctx).getString(KEY_DEVICE_KIND, "child") == "child"
 
     fun parentUnlocked(ctx: Context) = prefs(ctx).getLong(KEY_PARENT_UNLOCK_UNTIL, 0) > System.currentTimeMillis()
+
+    fun filterPaused(ctx: Context) = prefs(ctx).getLong(KEY_FREE_UNTIL, 0) > System.currentTimeMillis()
+
+    fun blockColor(ctx: Context): String = prefs(ctx).getString(KEY_BLOCK_COLOR, "black") ?: "black"
+
+    fun hasPin(ctx: Context) = !prefs(ctx).getString(KEY_PIN_HASH, null).isNullOrEmpty()
+
+    /** Same hash as the server: sha256("salt:pin") in hex. */
+    fun pinHash(salt: String, pin: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest("$salt:$pin".toByteArray())
+            .joinToString("") { "%02x".format(it) }
+
+    /** Local check of the parent code, with the same 5-tries limit as the server. */
+    fun checkPinLocal(ctx: Context, pin: String): PinResult {
+        val p = prefs(ctx)
+        val now = System.currentTimeMillis()
+        val blocked = p.getLong(KEY_PIN_BLOCK_UNTIL, 0)
+        if (blocked > now) return PinResult.Blocked(((blocked - now) / 60_000 + 1).toInt())
+        val hash = p.getString(KEY_PIN_HASH, null)
+        if (hash.isNullOrEmpty()) return PinResult.NoPin
+        if (pinHash(p.getString(KEY_PIN_SALT, "").orEmpty(), pin) == hash) {
+            p.edit().putInt(KEY_PIN_FAILS, 0).apply()
+            return PinResult.Ok
+        }
+        val fails = p.getInt(KEY_PIN_FAILS, 0) + 1
+        return if (fails >= 5) {
+            p.edit().putInt(KEY_PIN_FAILS, 0).putLong(KEY_PIN_BLOCK_UNTIL, now + 5 * 60_000).apply()
+            PinResult.Blocked(5)
+        } else {
+            p.edit().putInt(KEY_PIN_FAILS, fails).apply()
+            PinResult.Wrong(5 - fails)
+        }
+    }
+
+    sealed class PinResult {
+        object Ok : PinResult()
+        object NoPin : PinResult()
+        data class Wrong(val left: Int) : PinResult()
+        data class Blocked(val minutes: Int) : PinResult()
+    }
 
     fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -230,7 +281,7 @@ object PolicyStore {
     fun update(ctx: Context, change: (Policy) -> Policy) = save(ctx, change(load(ctx)))
 
     fun blurStrength(ctx: Context) = prefs(ctx).getInt(KEY_BLUR, 70)
-    fun speed(ctx: Context) = prefs(ctx).getInt(KEY_SPEED, 1)
+    fun speed(ctx: Context) = prefs(ctx).getInt(KEY_SPEED, 2)
 
     fun incrementBlocked(ctx: Context) {
         val p = prefs(ctx)

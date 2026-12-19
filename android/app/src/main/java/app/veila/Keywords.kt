@@ -36,6 +36,10 @@ object Keywords {
         "weapons" to listOf("buy gun", "assault rifle", "רובה סער"),
     )
 
+    private const val HEB_PREFIXES = "הובלמשכ"
+    /** Characters that keep a typed word going: "ג'קפוט", "סקס-אפיל". */
+    private const val WORD_JOINERS = "'׳\"״-_"
+
     /** Markers that a nearby image is an advertisement. */
     val AD_MARKERS = listOf("sponsored", "promoted", "ממומן", "מודעה", "פרסומת", "ad ·", "ad•")
 
@@ -61,6 +65,43 @@ object Keywords {
     }
 
     /**
+     * Typing a blocked word: returns [text] with every word that starts with one of [words]
+     * removed (the whole word, with its Hebrew prefix letters and whatever was typed after it),
+     * and where the cursor should go. Null when nothing is blocked.
+     * "שלום סקסי" with "סקס" -> "שלום", cursor 4.
+     */
+    fun stripTyped(text: String, words: List<String>): Pair<String, Int>? {
+        val list = (words + TEST_TRIGGER).map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+        var t = text
+        var cursor = -1
+        repeat(50) {
+            val lower = t.map { it.lowercaseChar() }.joinToString("")
+            var hit = -1
+            var len = 0
+            for (w in list) {
+                var i = lower.indexOf(w)
+                while (i >= 0) {
+                    if (okBefore(lower, i, w)) { if (hit < 0 || i < hit) { hit = i; len = w.length }; break }
+                    i = lower.indexOf(w, i + 1)
+                }
+            }
+            if (hit < 0) return if (cursor < 0) null else t to cursor.coerceIn(0, t.length)
+            // The word with its Hebrew prefix letters (ו, ה, ב, ...) and whatever letters follow it.
+            var start = hit
+            var prefixes = 0
+            while (start > 0 && t[start - 1] in HEB_PREFIXES && t[hit] in 'א'..'ת' && prefixes < 3) { start--; prefixes++ }
+            var end = hit + len
+            while (end < t.length && (t[end].isLetterOrDigit() || t[end] in WORD_JOINERS)) end++
+            // Don't leave a double space (or a trailing one) behind.
+            if (start > 0 && t[start - 1] == ' ' && (end >= t.length || t[end] == ' ')) start--
+            else if (start == 0 && end < t.length && t[end] == ' ') end++
+            t = t.removeRange(start, end)
+            cursor = start
+        }
+        return t to cursor.coerceIn(0, t.length)
+    }
+
+    /**
      * The word must start a word in [text] (a Hebrew prefix letter is fine) but may run on:
      * "bet" catches "betting", not "alphabet".
      */
@@ -78,7 +119,7 @@ object Keywords {
     private fun okBefore(text: String, i: Int, word: String): Boolean {
         var j = i - 1
         var prefixes = 0
-        while (j >= 0 && text[j] in "הובלמשכ" && word.first() in 'א'..'ת' && prefixes < 3) { j--; prefixes++ }
+        while (j >= 0 && text[j] in HEB_PREFIXES && word.first() in 'א'..'ת' && prefixes < 3) { j--; prefixes++ }
         return j < 0 || !text[j].isLetterOrDigit()
     }
 

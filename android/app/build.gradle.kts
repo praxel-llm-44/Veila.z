@@ -11,14 +11,16 @@ android {
         applicationId = "app.veila"
         minSdk = 30
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.5.0"
+        versionCode = 8
+        versionName = "0.6.0"
         buildConfigField("String", "API_BASE", "\"https://web-eosin-eta-59.vercel.app\"")
     }
 
     buildFeatures { buildConfig = true }
 
     androidResources { noCompress += "tflite" }
+
+    testOptions { unitTests.isIncludeAndroidResources = true }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -34,4 +36,11 @@ dependencies {
     implementation("org.tensorflow:tensorflow-lite:2.17.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core:1.6.1")
+}
+
+tasks.withType<Test>().configureEach {
+    // Screens drawn by the Robolectric tests land here as PNGs.
+    systemProperty("veila.shots", layout.buildDirectory.dir("screens").get().asFile.absolutePath)
 }

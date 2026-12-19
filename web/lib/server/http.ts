@@ -6,7 +6,7 @@ export const json = (body: unknown, status = 200) =>
 /** The apps and the browser extension call the API from their own origins. */
 export const cors = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, content-type, x-parent-token",
+  "Access-Control-Allow-Headers": "authorization, content-type, x-parent-token, x-parent-pin",
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
 };
 

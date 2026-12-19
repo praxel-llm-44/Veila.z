@@ -11,6 +11,7 @@ const Schema = z.object({
   settings: SettingsSchema.optional(),
   lock_minutes: z.number().int().min(0).max(7 * 24 * 60).optional(),
   pass_minutes: z.number().int().min(0).max(24 * 60).optional(),
+  free_minutes: z.number().int().min(0).max(24 * 60).optional(),
   cancel_pending: z.boolean().optional(),
 });
 

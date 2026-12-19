@@ -25,7 +25,21 @@ export type Child = {
   pass_until: string | null;
   pending: Settings | null;
   pending_at: string | null;
+  free_until?: string | null;
   created_at: string;
+};
+export type Family = { id: string; name: string; pin_hash?: string; pin_salt?: string };
+export type RequestRow = {
+  id: string;
+  family_id: string;
+  child_id: string;
+  device_id: string | null;
+  kind: "time" | "site" | "app" | "content";
+  target: string;
+  status: "pending" | "approved" | "denied";
+  answer: string;
+  created_at: string;
+  decided_at: string | null;
 };
 export type DeviceRow = {
   id: string;
@@ -37,12 +51,16 @@ export type DeviceRow = {
   report: Report;
   last_seen: string;
   created_at: string;
+  pin_fails?: number;
+  pin_block_until?: string | null;
 };
 
 const SELF_COOLDOWN_MS = 60 * 60 * 1000;
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const DEVICE_CODE_TTL = 24 * 60 * 60 * 1000;
 const PARENT_CODE_TTL = 7 * 24 * 60 * 60 * 1000;
+const PIN_MAX_FAILS = 5;
+const PIN_BLOCK_MS = 5 * 60 * 1000;
 const COLORS = ["#c6f432", "#7cc8ff", "#ff9f7c", "#c79bff", "#ffd36b", "#6be3c0"];
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -73,7 +91,7 @@ export async function requireFamily(req: Request): Promise<Session & { profile: 
 }
 
 /** First run after sign-up: the user picks a name and whether Veila is for their children or for themselves. */
-export async function setupAccount(user: AuthUser, name: string, type: "parent" | "self"): Promise<void> {
+export async function setupAccount(user: AuthUser, name: string, type: "parent" | "self", pin?: string): Promise<void> {
   const existing = await db.one<Profile>("profiles", `user_id=${eq(user.id)}`);
   if (existing?.family_id) {
     await db.update("profiles", `user_id=${eq(user.id)}`, { name });
@@ -82,6 +100,7 @@ export async function setupAccount(user: AuthUser, name: string, type: "parent" 
   const [family] = await db.insert<{ id: string }>("families", { name: name ? `המשפחה של ${name}` : "" });
   await db.upsert("profiles", { user_id: user.id, name, account_type: type, family_id: family.id });
   await db.insert("family_members", { family_id: family.id, user_id: user.id, role: "owner" });
+  if (pin) await setPin(family.id, pin);
   if (type === "self") {
     await db.insert("children", { family_id: family.id, name: name || "אני", kind: "self", color: COLORS[0], settings: settingsFor("self") });
   }
@@ -92,13 +111,48 @@ export async function updateProfile(userId: string, patch: { name?: string }) {
   if (patch.name !== undefined) await db.update("profiles", `user_id=${eq(userId)}`, { name: patch.name });
 }
 
+/* ------------------------------------------------------------------ parent PIN */
+
+export const PIN_RE = /^\d{4,8}$/;
+const pinHash = (salt: string, pin: string) => sha(`${salt}:${pin}`);
+
+/** The parent code typed on a child's device to unlock it. Kept only as a salted hash. */
+export async function setPin(familyId: string, pin: string) {
+  if (!PIN_RE.test(pin)) throw new HttpError(400, "קוד הורה הוא 4 עד 8 ספרות");
+  const salt = randomBytes(8).toString("hex");
+  await db.update("families", `id=${eq(familyId)}`, { pin_hash: pinHash(salt, pin), pin_salt: salt });
+  await log(familyId, null, "account", "קוד ההורה עודכן");
+}
+
+/**
+ * Checks a parent code typed on a child's device. Five wrong tries lock PIN entry on that
+ * device for five minutes.
+ */
+export async function checkPin(d: DeviceRow, pin: string) {
+  const now = Date.now();
+  if (ms(d.pin_block_until ?? null) > now) {
+    const min = Math.ceil((ms(d.pin_block_until ?? null) - now) / 60_000);
+    throw new HttpError(429, `יותר מדי ניסיונות. נסו שוב בעוד ${min} דק׳`);
+  }
+  const fam = await db.one<Family>("families", `id=${eq(d.family_id)}`);
+  if (!fam?.pin_hash) throw new HttpError(409, "ההורה עוד לא הגדיר קוד הורה. מגדירים אותו בפרופיל באפליקציה או באתר.");
+  if (!PIN_RE.test(pin) || pinHash(fam.pin_salt ?? "", pin) !== fam.pin_hash) {
+    const fails = (d.pin_fails ?? 0) + 1;
+    const block = fails >= PIN_MAX_FAILS;
+    await db.update("devices", `id=${eq(d.id)}`, { pin_fails: block ? 0 : fails, pin_block_until: block ? iso(now + PIN_BLOCK_MS) : null });
+    if (block) await log(d.family_id, d.child_id, "guard", `5 ניסיונות שגויים של קוד הורה ב${d.name}`);
+    throw new HttpError(403, block ? "קוד שגוי. הכניסה נחסמה ל-5 דקות." : `קוד שגוי (נשארו ${PIN_MAX_FAILS - fails} ניסיונות)`);
+  }
+  if (d.pin_fails) await db.update("devices", `id=${eq(d.id)}`, { pin_fails: 0, pin_block_until: null });
+}
+
 /* ------------------------------------------------------------------ overview */
 
 export async function overview(s: Session) {
   if (!s.profile?.family_id) return { user: { id: s.user.id, email: s.user.email }, profile: s.profile, family: null };
   const fid = s.profile.family_id;
   const [family, members, children, devices, activity] = await Promise.all([
-    db.one<{ id: string; name: string }>("families", `id=${eq(fid)}`),
+    db.one<Family>("families", `id=${eq(fid)}`),
     db.select<{ user_id: string; role: string; created_at: string }>("family_members", `family_id=${eq(fid)}&order=created_at`),
     db.select<Child>("children", `family_id=${eq(fid)}&order=created_at`),
     db.select<DeviceRow>("devices", `family_id=${eq(fid)}&order=created_at`),
@@ -107,6 +161,10 @@ export async function overview(s: Session) {
       `family_id=${eq(fid)}&order=created_at.desc&limit=40`,
     ),
   ]);
+  const requests = await db.select<RequestRow>(
+    "requests",
+    `family_id=${eq(fid)}&created_at=gt.${encodeURIComponent(iso(Date.now() - 3 * 864e5))}&order=created_at.desc&limit=30`,
+  ).catch(() => [] as RequestRow[]);
   const ids = members.map((m) => m.user_id);
   const profiles = ids.length
     ? await db.select<Profile>("profiles", `user_id=in.(${ids.map(encodeURIComponent).join(",")})`)
@@ -124,8 +182,9 @@ export async function overview(s: Session) {
   return {
     user: { id: s.user.id, email: s.user.email },
     profile: s.profile,
-    family: { id: fid, name: family?.name ?? "", members: people },
+    family: { id: fid, name: family?.name ?? "", members: people, has_pin: !!family?.pin_hash },
     children: fresh.map((c) => publicChild(c, devices.filter((d) => d.child_id === c.id))),
+    requests: requests.map((r) => publicRequest(r, children.find((c) => c.id === r.child_id)?.name ?? "")),
     activity,
   };
 }
@@ -141,9 +200,24 @@ export function publicChild(c: Child, devices: DeviceRow[]) {
     version: c.version,
     lock_until: ms(c.lock_until) > now ? ms(c.lock_until) : 0,
     pass_until: ms(c.pass_until) > now ? ms(c.pass_until) : 0,
+    free_until: ms(c.free_until ?? null) > now ? ms(c.free_until ?? null) : 0,
     pending: c.pending,
     pending_at: c.pending ? ms(c.pending_at) : 0,
     devices: devices.map(publicDevice),
+  };
+}
+
+export function publicRequest(r: RequestRow, childName = "") {
+  return {
+    id: r.id,
+    child_id: r.child_id,
+    child_name: childName,
+    kind: r.kind,
+    target: r.target,
+    status: r.status,
+    answer: r.answer,
+    created_at: ms(r.created_at),
+    decided_at: ms(r.decided_at),
   };
 }
 
@@ -200,6 +274,7 @@ export type ChildPatch = {
   settings?: Settings;
   lock_minutes?: number; // 0 unlocks
   pass_minutes?: number; // extra time: time limits are suspended; 0 ends it
+  free_minutes?: number; // content filtering paused; 0 ends it
   cancel_pending?: boolean;
 };
 
@@ -220,6 +295,10 @@ export async function updateChild(familyId: string, id: string, patch: ChildPatc
     row.pass_until = patch.pass_minutes > 0 ? iso(base + patch.pass_minutes * 60_000) : null;
     if (patch.pass_minutes > 0) row.lock_until = null;
     await log(familyId, id, "pass", patch.pass_minutes > 0 ? `${who} נתן עוד ${patch.pass_minutes} דקות` : `${who} סיים את הזמן הנוסף`);
+  }
+  if (patch.free_minutes !== undefined) {
+    row.free_until = patch.free_minutes > 0 ? iso(now + patch.free_minutes * 60_000) : null;
+    await log(familyId, id, "pass", patch.free_minutes > 0 ? `${who} השהה את הסינון ל-${patch.free_minutes} דקות` : `${who} החזיר את הסינון`);
   }
   if (patch.cancel_pending) {
     row.pending = null;
@@ -256,12 +335,16 @@ export async function deleteChild(familyId: string, id: string) {
 export async function deviceCode(familyId: string, childId: string) {
   await ownedChild(familyId, childId);
   await db.remove("codes", `expires_at=lt.${encodeURIComponent(iso(Date.now()))}`);
+  // A new code replaces the previous one for this child.
+  await db.remove("codes", `kind=eq.device&child_id=${eq(childId)}`);
   const code = newCode();
   await db.insert("codes", { code, kind: "device", family_id: familyId, child_id: childId, expires_at: iso(Date.now() + DEVICE_CODE_TTL) });
   return { code, expires_at: Date.now() + DEVICE_CODE_TTL };
 }
 
 export async function parentInvite(familyId: string) {
+  // A new invite replaces the previous one.
+  await db.remove("codes", `kind=eq.parent&family_id=${eq(familyId)}`);
   const code = newCode();
   await db.insert("codes", { code, kind: "parent", family_id: familyId, expires_at: iso(Date.now() + PARENT_CODE_TTL) });
   return { code, expires_at: Date.now() + PARENT_CODE_TTL };
@@ -342,10 +425,19 @@ export async function syncDevice(d: DeviceRow, raw: unknown) {
   c = await applyDuePending(c);
   await db.update("devices", `id=${eq(d.id)}`, { report: { ...d.report, ...report }, last_seen: iso(Date.now()) });
   const now = Date.now();
+  const [fam, reqs] = await Promise.all([
+    db.one<Family>("families", `id=${eq(d.family_id)}`),
+    db.select<RequestRow>("requests", `device_id=${eq(d.id)}&created_at=gt.${encodeURIComponent(iso(now - 864e5))}&order=created_at.desc&limit=10`)
+      .catch(() => [] as RequestRow[]),
+  ]);
   return {
     version: c.version,
     lock_until: ms(c.lock_until) > now ? ms(c.lock_until) : 0,
     pass_until: ms(c.pass_until) > now ? ms(c.pass_until) : 0,
+    free_until: ms(c.free_until ?? null) > now ? ms(c.free_until ?? null) : 0,
+    // Lets the device check the parent code without a connection.
+    pin: fam?.pin_hash ? { hash: fam.pin_hash, salt: fam.pin_salt ?? "" } : null,
+    requests: reqs.map((r) => publicRequest(r)),
     settings: report.version !== c.version ? c.settings : undefined,
     name: d.name,
     child_id: c.id,
@@ -371,4 +463,63 @@ export async function removeDevice(familyId: string, id: string) {
 export async function renameDevice(familyId: string, id: string, name: string) {
   const [d] = await db.update<DeviceRow>("devices", `id=${eq(id)}&family_id=${eq(familyId)}`, { name });
   if (!d) throw new HttpError(404, "המכשיר לא נמצא");
+}
+
+/* ------------------------------------------------------------------ requests from a child */
+
+const KIND_TEXT = { time: "עוד זמן", site: "גישה לאתר", app: "גישה לאפליקציה", content: "גישה לתוכן חסום" } as const;
+
+/** From the block screen: the child asks the parent to allow something. */
+export async function createRequest(d: DeviceRow, kind: RequestRow["kind"], target: string) {
+  const pending = await db.select<RequestRow>("requests", `child_id=${eq(d.child_id)}&status=eq.pending&order=created_at.desc`);
+  const same = pending.find((r) => r.kind === kind && r.target === target);
+  if (same) return publicRequest(same);
+  if (pending.length >= 20) throw new HttpError(429, "יש כבר הרבה בקשות שממתינות להורה");
+  const [r] = await db.insert<RequestRow>("requests", { family_id: d.family_id, child_id: d.child_id, device_id: d.id, kind, target });
+  const child = await db.one<Child>("children", `id=${eq(d.child_id)}`);
+  await log(d.family_id, d.child_id, "request", `${child?.name ?? "הילד"} מבקש ${KIND_TEXT[kind]}${target ? `: ${target}` : ""}`);
+  return publicRequest(r);
+}
+
+/**
+ * The parent answers a request. Approving gives extra time, allows the site, unblocks the app,
+ * or pauses the content filter, for the minutes chosen.
+ */
+export async function decideRequest(familyId: string, id: string, approve: boolean, minutes: number, who: string) {
+  const r = await db.one<RequestRow>("requests", `id=${eq(id)}&family_id=${eq(familyId)}`);
+  if (!r) throw new HttpError(404, "הבקשה לא נמצאה");
+  if (r.status !== "pending") return publicRequest(r);
+  let answer = "";
+  if (approve) {
+    const c = await ownedChild(familyId, r.child_id);
+    const m = Math.max(5, Math.min(minutes || 30, 24 * 60));
+    if (r.kind === "time") {
+      await updateChild(familyId, c.id, { pass_minutes: m }, who);
+      answer = `קיבלת עוד ${m} דקות`;
+    } else if (r.kind === "content") {
+      await updateChild(familyId, c.id, { free_minutes: m }, who);
+      answer = `הסינון הושהה ל-${m} דקות`;
+    } else {
+      const p = c.settings.policy;
+      const t = r.target.toLowerCase();
+      const settings = structuredClone(c.settings);
+      if (r.kind === "site") {
+        settings.policy.blocked_domains = p.blocked_domains.filter((x) => x.toLowerCase() !== t);
+        if (t && !p.allowed_domains.map((x) => x.toLowerCase()).includes(t)) settings.policy.allowed_domains = [...p.allowed_domains, r.target];
+        answer = `האתר ${r.target} מותר עכשיו`;
+      } else {
+        settings.policy.blocked_apps = p.blocked_apps.filter((x) => x.toLowerCase() !== t);
+        answer = `${r.target} פתוחה עכשיו`;
+      }
+      // A parent's approval applies at once, also in self mode.
+      await db.update("children", `id=${eq(c.id)}`, { settings, version: c.version + 1 });
+    }
+  }
+  const [u] = await db.update<RequestRow>("requests", `id=${eq(id)}`, {
+    status: approve ? "approved" : "denied",
+    answer: approve ? answer : "ההורה לא אישר",
+    decided_at: iso(Date.now()),
+  });
+  await log(familyId, r.child_id, "request", `${who} ${approve ? "אישר" : "דחה"} בקשה: ${KIND_TEXT[r.kind]}${r.target ? ` (${r.target})` : ""}`);
+  return publicRequest(u ?? r);
 }

@@ -23,7 +23,7 @@ export type DevicePolicy = {
   app_limits: Record<string, number>;
   always_allowed_apps: string[];
 };
-export type Settings = { policy: DevicePolicy; blur: number; speed: number; pin: string };
+export type Settings = { policy: DevicePolicy; blur: number; speed: number; pin: string; block_color?: "black" | "gray" | "white" };
 export type Report = {
   app_version?: string;
   model?: string;
@@ -136,7 +136,7 @@ export function Editor({ settings, apps, browser, title, onSave, saveNote, extra
           onChange={(id) => { const x = PRESETS.find((y) => y.id === id); if (x) setS((cur) => ({ ...cur, policy: x.apply(cur.policy) })); }} />
       </Section>
 
-      <Section title="מה לחסום" hint="🖼 = מזוהה גם בתמונות ובסרטונים. השאר לפי מילים.">
+      <Section title="מה לחסום" hint="חסום = מסך חסימה מלא עם כפתור לחזרה למסך הבית. טשטש = רק התמונה מטושטשת. 🖼 = מזוהה גם בתמונות ובסרטונים.">
         <div className="cats">
           {CATEGORY_IDS.map((c) => (
             <div key={c} className="cat-row">
@@ -201,23 +201,28 @@ export function Editor({ settings, apps, browser, title, onSave, saveNote, extra
         </Section>
       )}
 
-      <Section title="תצוגה וביצועים">
+      <Section title="מהירות החסימה" hint="כמה מהר Veila מזהה ומסתירה תוכן חדש על המסך. מהיר יותר = קצת יותר סוללה.">
+        <Seg value={String(s.speed)} options={[["0", "חיסכון (כשנייה)"], ["1", "רגיל (חצי שנייה)"], ["2", "מהיר (מומלץ)"], ["3", "מיידי"]]} onChange={(v) => setS({ ...s, speed: Number(v) })} />
+      </Section>
+
+      <Section title="מסך החסימה וטשטוש">
         <div className="field">
-          <span>עוצמת הטשטוש: {s.blur >= 100 ? "מקסימום" : `${s.blur}%`}</span>
-          <input type="range" min={0} max={100} value={s.blur} onChange={(e) => setS({ ...s, blur: Number(e.target.value) })} />
+          <span>צבע מסך החסימה</span>
+          <Seg value={s.block_color ?? "black"} options={[["black", "⬛ שחור"], ["gray", "◼ אפור"], ["white", "⬜ לבן"]]}
+            onChange={(v) => setS({ ...s, block_color: v as "black" | "gray" | "white" })} />
+        </div>
+        <div className={`block-preview ${s.block_color ?? "black"}`}>
+          <b>{p.block_message_he || "ההורים הגדירו שתוכן זה אסור"}</b>
+          <span className="bp-btn">חזרה למסך הבית</span>
+          <span className="bp-link">🙋 להסרת המגבלה: קבלת רשות מההורה</span>
         </div>
         <div className="field">
-          <span>מהירות תגובה</span>
-          <Seg value={String(s.speed)} options={[["0", "חיסכון"], ["1", "רגיל"], ["2", "מהיר"], ["3", "מקסימלי"]]} onChange={(v) => setS({ ...s, speed: Number(v) })} />
-        </div>
-        <div className="field">
-          <span>הודעת החסימה</span>
+          <span>ההודעה במסך החסימה</span>
           <input className="input" value={p.block_message_he} maxLength={300} onChange={(e) => setP({ block_message_he: e.target.value })} />
         </div>
         <div className="field">
-          <span>קוד PIN נוסף במכשיר (לא חובה. הכניסה עם חשבון ההורה תמיד עובדת)</span>
-          <input className="input narrow" inputMode="numeric" value={s.pin} maxLength={12}
-            onChange={(e) => setS({ ...s, pin: e.target.value.replace(/\D/g, "") })} placeholder="למשל 4826" />
+          <span>עוצמת הטשטוש (לתוכן שמוגדר &quot;טשטש&quot;): {s.blur >= 100 ? "מקסימום" : `${s.blur}%`}</span>
+          <input type="range" min={0} max={100} value={s.blur} onChange={(e) => setS({ ...s, blur: Number(e.target.value) })} />
         </div>
       </Section>
 

@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -48,8 +49,8 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     private val screenshotExecutor = Executors.newSingleThreadExecutor()
 
     /** Scan cadence chosen by the user: battery saver .. maximum. */
-    private data class Speed(val debounceMs: Long, val periodicMs: Long, val maxImages: Int)
-    private var speed = speedFor(1)
+    internal data class Speed(val debounceMs: Long, val periodicMs: Long, val maxImages: Int)
+    private var speed = speedFor(2)
 
     private var scanPending = false
     private var scanning = false
@@ -85,7 +86,8 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         if (key == PolicyStore.KEY_LOCK_UNTIL || key == PolicyStore.KEY_PASS_UNTIL || key == PolicyStore.KEY_PARENT_UNLOCK_UNTIL) {
             requestScan(0); return
         }
-        if (key != PolicyStore.KEY_POLICY && key != PolicyStore.KEY_BLUR && key != PolicyStore.KEY_SPEED) return
+        if (key != PolicyStore.KEY_POLICY && key != PolicyStore.KEY_BLUR && key != PolicyStore.KEY_SPEED &&
+            key != PolicyStore.KEY_FREE_UNTIL && key != PolicyStore.KEY_BLOCK_COLOR) return
         policy = PolicyStore.load(this)
         speed = speedFor(PolicyStore.speed(this))
         verdictCache.evictAll()
@@ -105,6 +107,11 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
                 }
                 requestScan(0)
             }
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
+                // A blocked word being typed is erased at once, as if it was never typed.
+                runCatching { eraseBlockedTyping(event) }.onFailure { Log.w(TAG, "typing check failed", it) }
+                requestScan(speed.debounceMs)
+            }
             AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
                 // Content moved under the veils: drop region veils and rescan right away.
                 overlay.removeWhere { key, _ -> key.startsWith("r:") }
@@ -115,6 +122,29 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     }
 
     override fun onInterrupt() {}
+
+    /**
+     * The words the parent blocked are removed from text fields while they are typed: the whole
+     * word disappears and the cursor goes back to where it started. Passwords and Veila's own
+     * screens (where a parent types the list itself) are left alone.
+     */
+    private fun eraseBlockedTyping(event: AccessibilityEvent) {
+        if (PolicyStore.filterPaused(this)) return
+        val node = event.source ?: rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return
+        if (!node.isEditable || node.isPassword || node.isShowingHintText) return
+        val pkg = node.packageName?.toString()
+        if (pkg == packageName && foregroundClass != TestActivity::class.java.name) return
+        val text = node.text?.toString() ?: return
+        val (clean, cursor) = Keywords.stripTyped(text, policy.blockedKeywords) ?: return
+        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, clean)
+        })
+        node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor)
+        })
+        PolicyStore.incrementBlocked(this)
+    }
 
     override fun onDestroy() {
         running = false
@@ -277,20 +307,21 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
         // Whole-app gates: tampering, time limits, parent lock, blocked apps.
         if (pkg != null && tamperGate(pkg)) {
-            fullScreenVeil("guard", "🛡 ההגדרות של Veila מוגנות")
+            fullScreenVeil("guard", "🛡 ההגדרות של Veila מוגנות", null)
             return
         }
         if (pkg != null) {
             timeGate(pkg, p)?.let { (kind, message) ->
-                fullScreenVeil(kind, message)
+                fullScreenVeil(kind, message, "time" to if (kind == "applimit") appLabel(pkg) else "")
                 return
             }
             if (isBlockedApp(pkg, p)) {
-                fullScreenVeil("app", "${appLabel(pkg)} חסומה במכשיר הזה")
+                fullScreenVeil("app", "${appLabel(pkg)} חסומה במכשיר הזה", "app" to appLabel(pkg))
                 return
             }
         }
-        overlay.removeWhere { key, _ -> key.startsWith("full:") && key != "full:domain" }
+        // Blocked content stays covered until the child goes home or switches app.
+        overlay.removeWhere { key, _ -> key.startsWith("full:") && key != "full:domain" && key != "full:content" }
 
         val appWindows = windows.filter {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
@@ -325,10 +356,17 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         }
 
         blockedDomain?.let {
-            fullScreenVeil("domain", "האתר $it חסום במכשיר הזה")
+            fullScreenVeil("domain", "האתר $it חסום במכשיר הזה", "site" to it)
             return
         }
         overlay.remove("full:domain")
+
+        // A parent paused content filtering (time limits and blocked apps/sites still apply).
+        if (PolicyStore.filterPaused(this)) {
+            overlay.removeWhere { key, _ -> key.startsWith("r:") || key == "full:content" }
+            return
+        }
+        if (overlay.has("full:content")) return
 
         // Drop veils whose content is gone (navigated away, list re-laid out, ...).
         val live = textHits.map { it.first } + imageNodes.map { it.rect } +
@@ -397,6 +435,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             .take(speed.maxImages)
 
         val decisions = mutableListOf<Triple<Rect, String, String>>()
+        val pkgAtShot = foregroundPackage
         val t0 = SystemClock.uptimeMillis()
         for (t in targets) {
             val r = Rect(t.rect)
@@ -421,8 +460,14 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         Log.d(TAG, "classified ${targets.size} regions in ${SystemClock.uptimeMillis() - t0}ms")
 
         main.post {
-            for ((r, cat, detail) in decisions) {
-                overlay.show("r:i:${r.flattenToString()}", r, cat, p.blockMessageHe, shot)
+            // "Block" means the whole screen; "blur" blurs only the image.
+            val block = decisions.firstOrNull { p.action(it.second) == Action.BLOCK }
+            if (block != null && foregroundPackage == pkgAtShot) {
+                fullScreenVeil("content", p.blockMessageHe, "content" to (Policy.CATEGORY_LABELS[block.second] ?: block.second), category = block.second)
+            } else {
+                for ((r, cat, _) in decisions) {
+                    overlay.show("r:i:${r.flattenToString()}", r, cat, p.blockMessageHe, shot)
+                }
             }
             scanning = false
         }
@@ -592,10 +637,18 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     private fun screenRect(): Rect =
         Rect(getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds)
 
-    private fun fullScreenVeil(kind: String, message: String) {
+    /**
+     * The block screen. [request] is what the child can ask the parent for (kind, target).
+     * "Back to the home screen" closes the block and goes home.
+     */
+    private fun fullScreenVeil(kind: String, message: String, request: Pair<String, String>?, category: String = kind) {
         val r = screenRect()
         overlay.removeWhere { key, _ -> key.startsWith("r:") || (key.startsWith("full:") && key != "full:$kind") }
-        overlay.showFull("full:$kind", r, kind, message)
+        overlay.showFull("full:$kind", r, category, message, request) {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            // Let the home screen come up before the block goes, so the content never flashes.
+            main.postDelayed({ overlay.remove("full:$kind"); foregroundPackage = null; requestScan(0) }, 350)
+        }
     }
 
     // ---------------------------------------------------------------- image helpers
@@ -651,11 +704,12 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             "com.android.emergency", "com.samsung.android.emergency", "com.google.android.apps.safetyhub",
         )
 
-        private fun speedFor(level: Int) = when (level) {
-            0 -> Speed(debounceMs = 350, periodicMs = 4000, maxImages = 4)   // battery saver
-            2 -> Speed(debounceMs = 80, periodicMs = 900, maxImages = 10)    // fast
-            3 -> Speed(debounceMs = 30, periodicMs = 500, maxImages = 14)    // maximum
-            else -> Speed(debounceMs = 150, periodicMs = 1800, maxImages = 7) // normal
+        /** Reaction speed, chosen by the parent: battery saver, normal, fast (default), instant. */
+        internal fun speedFor(level: Int) = when (level) {
+            0 -> Speed(debounceMs = 300, periodicMs = 3000, maxImages = 4)
+            1 -> Speed(debounceMs = 120, periodicMs = 1500, maxImages = 7)
+            3 -> Speed(debounceMs = 0, periodicMs = 400, maxImages = 14)
+            else -> Speed(debounceMs = 50, periodicMs = 800, maxImages = 10)
         }
         private const val MIN_IMAGE_DP = 72
 

@@ -17,6 +17,10 @@ object Account {
 
     class ApiError(message: String, val status: Int = 0) : Exception(message)
 
+    /** Tests run the app without a network: every call fails as if there were no internet. */
+    @Volatile
+    var offlineForTests = false
+
     data class Session(val access: String, val refresh: String, val expiresAt: Long, val email: String) {
         fun toJson() = JSONObject().put("a", access).put("r", refresh).put("e", expiresAt).put("m", email).toString()
         companion object {
@@ -119,6 +123,7 @@ object Account {
         headers: Map<String, String>,
         errorText: (JSONObject) -> String = { it.optString("error").ifEmpty { "שגיאת שרת" } },
     ): JSONObject {
+        if (offlineForTests) throw ApiError("אין חיבור לאינטרנט")
         val c = try {
             URL(url).openConnection() as HttpURLConnection
         } catch (e: Exception) {

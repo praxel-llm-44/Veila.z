@@ -17,6 +17,7 @@ type Child = {
   version: number;
   lock_until: number;
   pass_until: number;
+  free_until: number;
   pending: Settings | null;
   pending_at: number;
   devices: Device[];
@@ -25,11 +26,17 @@ type Member = { user_id: string; role: string; name: string; email: string; me: 
 type Me = {
   user: { id: string; email: string };
   profile: { name: string; account_type: "parent" | "self"; plan: string; trial_ends_at: string } | null;
-  family: { id: string; name: string; members: Member[] } | null;
+  family: { id: string; name: string; members: Member[]; has_pin?: boolean } | null;
   children?: Child[];
+  requests?: Req[];
   activity?: { id: number; child_id: string | null; kind: string; detail: string; created_at: string }[];
 };
+type Req = {
+  id: string; child_id: string; child_name: string; kind: "time" | "site" | "app" | "content";
+  target: string; status: "pending" | "approved" | "denied"; answer: string; created_at: number;
+};
 type Tab = "home" | "activity" | "profile";
+const PIN_OK = /^\d{4,8}$/;
 
 const online = (d: Device, now: number) => now - d.last_seen < 8 * 60_000;
 const usageOf = (c: Child) => c.devices.reduce((s, d) => s + Object.values(d.report.usage_min ?? {}).reduce((a, b) => a + b, 0), 0);
@@ -106,6 +113,12 @@ export default function AppPage() {
       </header>
       {error && <p className="err">{error}</p>}
 
+      {tab === "home" && !self && <Requests list={me.requests ?? []} onDone={load} onError={fail} />}
+      {tab === "home" && !self && me.family && !me.family.has_pin && (
+        <div className="notice glass">🔑 עוד לא הגדרתם קוד הורה. בעזרתו פותחים את הטלפון של הילד כשהוא נחסם.
+          <button className="btn small-btn btn-primary" onClick={() => setTab("profile")}>הגדרת קוד הורה</button>
+        </div>
+      )}
       {tab === "home" && !current && <ChildrenGrid list={children} now={now} onOpen={setOpen} onAdded={load} onPatch={patchChild} onError={fail} />}
       {tab === "home" && current && (
         <ChildView key={current.id} c={current} now={now} self={self} onBack={self ? undefined : () => setOpen(null)}
@@ -122,11 +135,14 @@ export default function AppPage() {
 function Setup({ email, onDone, onError }: { email: string; onDone: (m: Me) => void; onError: (e: unknown) => void }) {
   const [name, setName] = useState("");
   const [type, setType] = useState<"parent" | "self" | null>(null);
+  const [pin, setPin] = useState("");
+  const [pin2, setPin2] = useState("");
   const [busy, setBusy] = useState(false);
+  const pinReady = type !== "parent" || (PIN_OK.test(pin) && pin === pin2);
   async function go() {
     setBusy(true);
     try {
-      onDone(await api<Me>("/api/me", { method: "POST", body: { name, account_type: type } }));
+      onDone(await api<Me>("/api/me", { method: "POST", body: { name, account_type: type, ...(type === "parent" ? { pin } : {}) } }));
     } catch (e) {
       onError(e);
       setBusy(false);
@@ -151,7 +167,20 @@ function Setup({ email, onDone, onError }: { email: string; onDone: (m: Me) => v
             <span>מסך נקי לעצמך. הקלות בהגנה נכנסות לתוקף רק אחרי שעה, כדי שיהיה קל לעמוד בהחלטה.</span>
           </button>
         </div>
-        <button className="btn btn-primary wide" disabled={!type || busy} onClick={go}>{busy ? <span className="spin" /> : "המשך"}</button>
+        {type === "parent" && (
+          <div className="pin-setup">
+            <p className="label">🔑 קוד הורה</p>
+            <p className="muted small">4–8 ספרות. כשהטלפון של הילד נחסם, מקלידים את הקוד הזה בטלפון שלו כדי לתת עוד זמן או לשנות הגדרות. לא לגלות לילדים!</p>
+            <div className="row nowrap">
+              <input className="input" type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={pin}
+                onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} placeholder="קוד הורה" aria-label="קוד הורה" />
+              <input className="input" type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={pin2}
+                onChange={(e) => setPin2(e.target.value.replace(/\D/g, ""))} placeholder="שוב, לאימות" aria-label="אימות קוד הורה" />
+            </div>
+            {pin2.length >= 4 && pin !== pin2 && <p className="err small">הקודים לא זהים</p>}
+          </div>
+        )}
+        <button className="btn btn-primary wide" disabled={!type || !pinReady || busy} onClick={go}>{busy ? <span className="spin" /> : "המשך"}</button>
       </div>
     </main>
   );
@@ -269,9 +298,12 @@ function AddChild({ onClose, onAdded, onError }: { onClose: () => void; onAdded:
 function ConnectDevice({ child, onError }: { child: Pick<Child, "id" | "name">; onError: (e: unknown) => void }) {
   const [code, setCode] = useState<{ code: string; link: string; expires_at: number } | null>(null);
   const [copied, setCopied] = useState("");
+  const [round, setRound] = useState(0);
   useEffect(() => {
+    setCode(null);
     api<{ code: string; link: string; expires_at: number }>(`/api/children/${child.id}/code`, { method: "POST" }).then(setCode).catch(onError);
-  }, [child.id, onError]);
+  }, [child.id, onError, round]);
+  const expired = code ? code.expires_at < Date.now() : false;
   const copy = (what: string, text: string) => {
     navigator.clipboard.writeText(text);
     setCopied(what);
@@ -287,7 +319,12 @@ function ConnectDevice({ child, onError }: { child: Pick<Child, "id" | "name">; 
           <button className="code" dir="ltr" onClick={() => copy("code", code.code)} title="העתק">
             {code.code.slice(0, 4)}-{code.code.slice(4)}
           </button>
-          <p className="muted small center">{copied === "code" ? "✔ הקוד הועתק" : "הקוד בתוקף 24 שעות ולשימוש אחד"}</p>
+          <p className="muted small center">
+            {copied === "code" ? "✔ הקוד הועתק" : expired ? "⚠ פג התוקף של הקוד" : `בתוקף עד ${new Date(code.expires_at).toLocaleString("he-IL", { weekday: "short", hour: "2-digit", minute: "2-digit" })} · לשימוש אחד`}
+          </p>
+          <div className="row center">
+            <button className="btn ghost small-btn" onClick={() => setRound((r) => r + 1)}>🔄 צור קוד חדש</button>
+          </div>
           <div className="row center">
             <a className="btn" href={`mailto:?subject=${encodeURIComponent("התקנת Veila")}&body=${encodeURIComponent(msg)}`}>✉️ שלח במייל</a>
             <a className="btn" href={`https://wa.me/?text=${encodeURIComponent(msg)}`} target="_blank" rel="noreferrer">💬 וואטסאפ</a>
@@ -380,6 +417,16 @@ function ChildView({ c, now, self, onBack, onPatch, onReload, onError }: {
             {[15, 30, 60].map((m) => <button key={m} className="btn" onClick={() => act({ pass_minutes: m })}>+{m} דק׳</button>)}
             {c.pass_until > now && <button className="btn ghost" onClick={() => act({ pass_minutes: 0 })}>בטל זמן נוסף</button>}
           </div>
+          <div className="row">
+            {c.free_until > now
+              ? <><span className="pill warn">⏸ הסינון מושהה עד {clock(c.free_until)}</span><button className="btn ghost small-btn" onClick={() => act({ free_minutes: 0 })}>החזר את הסינון עכשיו</button></>
+              : <select className="btn select small-btn" value="" onChange={(e) => e.target.value && act({ free_minutes: Number(e.target.value) })}>
+                  <option value="">⏸ השהה סינון תוכן…</option>
+                  <option value="10">ל-10 דקות</option>
+                  <option value="30">לחצי שעה</option>
+                  <option value="60">לשעה</option>
+                </select>}
+          </div>
         </div>
       )}
 
@@ -431,7 +478,7 @@ function ChildView({ c, now, self, onBack, onPatch, onReload, onError }: {
 
 function Activity({ me }: { me: Me }) {
   const names = Object.fromEntries((me.children ?? []).map((c) => [c.id, c.name]));
-  const icon: Record<string, string> = { lock: "🔒", pass: "⏱", settings: "⚙", device: "📱", child: "🧒", member: "👥", account: "✨" };
+  const icon: Record<string, string> = { lock: "🔒", pass: "⏱", settings: "⚙", device: "📱", child: "🧒", member: "👥", account: "✨", request: "🙋", guard: "🛡" };
   return (
     <div className="glass panel rise">
       <h3>פעילות אחרונה</h3>
@@ -474,6 +521,8 @@ function Profile({ me, onChange, onError }: { me: Me; onChange: (m: Me) => void;
         <button className="btn ghost" onClick={async () => { await signOut(); router.replace("/login?mode=login"); }}>התנתק</button>
       </div>
 
+      {me.profile?.account_type === "parent" && <PinPanel hasPin={!!me.family?.has_pin} onChange={onChange} onError={onError} />}
+
       {me.profile?.account_type === "parent" && (
         <div className="glass panel">
           <h3>הורים במשפחה</h3>
@@ -496,6 +545,7 @@ function Profile({ me, onChange, onError }: { me: Me; onChange: (m: Me) => void;
                 <a className="btn" href={`mailto:?subject=${encodeURIComponent("הצטרפות ל-Veila")}&body=${encodeURIComponent(`הצטרפו לניהול המשפחה ב-Veila: ${invite.link}`)}`}>✉️ שלח במייל</a>
                 <a className="btn" target="_blank" rel="noreferrer" href={`https://wa.me/?text=${encodeURIComponent(`הצטרפו לניהול המשפחה ב-Veila: ${invite.link}`)}`}>💬 וואטסאפ</a>
                 <button className="btn" onClick={() => navigator.clipboard.writeText(invite.link)}>🔗 העתק</button>
+                <button className="btn ghost" onClick={() => api<{ code: string; link: string }>("/api/family/invite", { method: "POST" }).then(setInvite).catch(onError)}>🔄 הזמנה חדשה</button>
               </div>
             </div>
           ) : (
@@ -507,6 +557,80 @@ function Profile({ me, onChange, onError }: { me: Me; onChange: (m: Me) => void;
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function PinPanel({ hasPin, onChange, onError }: { hasPin: boolean; onChange: (m: Me) => void; onError: (e: unknown) => void }) {
+  const [pin, setPin] = useState("");
+  const [pin2, setPin2] = useState("");
+  const [done, setDone] = useState(false);
+  const ok = PIN_OK.test(pin) && pin === pin2;
+  async function save() {
+    try {
+      onChange(await api<Me>("/api/me", { method: "POST", body: { pin } }));
+      setPin(""); setPin2(""); setDone(true);
+    } catch (e) {
+      onError(e);
+    }
+  }
+  return (
+    <div className="glass panel" id="pin">
+      <h3>🔑 קוד הורה</h3>
+      <p className="muted small">
+        {hasPin ? "✔ מוגדר. " : "⚠ עוד לא הוגדר. "}
+        כשהטלפון של הילד נחסם, לוחצים שם &quot;קבלת רשות מההורה&quot; ומקלידים את הקוד: אפשר לתת עוד זמן, לשחרר חסימה או לשנות הגדרות ישר מהטלפון של הילד.
+      </p>
+      <div className="row nowrap">
+        <input className="input" type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={pin}
+          onChange={(e) => { setPin(e.target.value.replace(/\D/g, "")); setDone(false); }} placeholder={hasPin ? "קוד חדש" : "קוד הורה (4–8 ספרות)"} aria-label="קוד הורה חדש" />
+        <input className="input" type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={pin2}
+          onChange={(e) => setPin2(e.target.value.replace(/\D/g, ""))} placeholder="שוב, לאימות" aria-label="אימות קוד הורה" />
+        <button className="btn btn-primary" disabled={!ok} onClick={save}>{hasPin ? "החלף" : "שמור"}</button>
+      </div>
+      {pin2.length >= 4 && pin !== pin2 && <p className="err small">הקודים לא זהים</p>}
+      {done && <p className="ok small">✔ הקוד נשמר. הוא יגיע למכשירים תוך כ-3 דקות.</p>}
+    </div>
+  );
+}
+
+const REQ_TEXT: Record<Req["kind"], string> = { time: "מבקש עוד זמן", site: "מבקש לפתוח אתר", app: "מבקש לפתוח אפליקציה", content: "מבקש לראות תוכן שנחסם" };
+
+function Requests({ list, onDone, onError }: { list: Req[]; onDone: () => void; onError: (e: unknown) => void }) {
+  const pending = list.filter((r) => r.status === "pending");
+  const [busy, setBusy] = useState("");
+  if (!pending.length) return null;
+  async function answer(r: Req, approve: boolean, minutes?: number) {
+    setBusy(r.id);
+    try {
+      await api(`/api/requests/${r.id}`, { method: "POST", body: { approve, minutes } });
+      onDone();
+    } catch (e) {
+      onError(e);
+    } finally {
+      setBusy("");
+    }
+  }
+  return (
+    <div className="requests glass rise">
+      <h3>🙋 בקשות ממתינות ({pending.length})</h3>
+      {pending.map((r) => (
+        <div key={r.id} className="req">
+          <div className="grow">
+            <b>{r.child_name || "הילד"} {REQ_TEXT[r.kind]}</b>
+            {r.target && <div className="muted small" dir="auto">{r.target}</div>}
+            <div className="muted small">{ago(r.created_at, Date.now())}</div>
+          </div>
+          <div className="row">
+            {r.kind === "site" || r.kind === "app"
+              ? <button className="btn btn-primary small-btn" disabled={busy === r.id} onClick={() => answer(r, true)}>✔ אשר</button>
+              : [15, 30, 60].map((m) => (
+                  <button key={m} className="btn btn-primary small-btn" disabled={busy === r.id} onClick={() => answer(r, true, m)}>✔ {m} דק׳</button>
+                ))}
+            <button className="btn ghost small-btn" disabled={busy === r.id} onClick={() => answer(r, false)}>✕ דחה</button>
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

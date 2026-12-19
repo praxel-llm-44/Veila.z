@@ -59,6 +59,12 @@ class MainActivity : Activity() {
     private var password = ""
     /** A parent signed in on this child's device; kept in memory only. */
     private var parentOnDevice: Account.Session? = null
+    /** Or: the parent typed the parent code on this child's device (memory only). */
+    private var parentPin: String? = null
+    /** What the block screen asked the parent for: ("time" | "site" | "app" | "content", target). */
+    private var askKind = ""
+    private var askTarget = ""
+    private var sentRequestId = ""
     private var parentName = ""
     private var visible = false
     private var nextContent: View? = null
@@ -66,6 +72,7 @@ class MainActivity : Activity() {
     private var authMode = "signup"
     private var setupType = ""
     private var presetChoice = "kids"
+    private var askedNotifications = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,7 +103,8 @@ class MainActivity : Activity() {
         visible = true
         if (PolicyStore.isManaged(this)) {
             bg({ RemoteSync.sync(this) }, {
-                if (PolicyStore.isChildDevice(this) && parentOnDevice == null) refreshCurrent()
+                if (PolicyStore.isChildDevice(this) && (parentOnDevice != null || parentPin != null) && !PolicyStore.parentUnlocked(this)) endParentMode()
+                else if (PolicyStore.isChildDevice(this) && parentOnDevice == null && parentPin == null) refreshCurrent()
                 else if (!PolicyStore.isManaged(this)) route()
             }) {}
         } else if (stack.isNotEmpty()) refreshCurrent()
@@ -125,10 +133,16 @@ class MainActivity : Activity() {
         stack.clear()
         when {
             PolicyStore.isChildDevice(this) -> {
-                if (parentOnDevice != null && PolicyStore.parentUnlocked(this)) go(::parentOnThisDevice) else go(::childLock)
-                if (intent?.getBooleanExtra(EXTRA_PARENT_LOGIN, false) == true) {
-                    intent.removeExtra(EXTRA_PARENT_LOGIN)
-                    if (parentOnDevice == null) askParentLogin()
+                val parentHere = (parentOnDevice != null || parentPin != null) && PolicyStore.parentUnlocked(this)
+                if (!parentHere) { parentOnDevice = null; parentPin = null }
+                if (parentHere) go(::parentOnThisDevice) else go(::childLock)
+                val i = intent
+                if (i != null && (i.getBooleanExtra(EXTRA_ASK_PARENT, false) || i.getBooleanExtra(EXTRA_PARENT_LOGIN, false))) {
+                    askKind = i.getStringExtra(EXTRA_REQUEST_KIND).orEmpty()
+                    askTarget = i.getStringExtra(EXTRA_REQUEST_TARGET).orEmpty()
+                    sentRequestId = ""
+                    i.removeExtra(EXTRA_ASK_PARENT); i.removeExtra(EXTRA_PARENT_LOGIN)
+                    if (!parentHere) go(::askParent)
                 }
             }
             Account.signedIn(this) -> loadMe()
@@ -207,7 +221,7 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 r.onSuccess(done).onFailure { e ->
-                    if (e is Account.ApiError && e.status == 401 && !Account.signedIn(this) && !PolicyStore.isChildDevice(this) && parentOnDevice == null) {
+                    if (e is Account.ApiError && e.status == 401 && !Account.signedIn(this) && !PolicyStore.isChildDevice(this) && parentOnDevice == null && parentPin == null) {
                         toast("צריך להתחבר מחדש"); me = null; replace(::welcome)
                     } else failed(e)
                 }
@@ -376,11 +390,27 @@ class MainActivity : Activity() {
             choice("self", "🧘", "לעצמי", "מסך נקי בטלפון הזה. הקלות בהגנה נכנסות לתוקף רק אחרי שעה."),
         ).forEach { cards += it; addView(it) }
         cards.firstOrNull { it.tag == setupType }?.let { select(it, true) }
+        val pinBox = column(0).apply {
+            visibility = if (setupType == "parent") View.VISIBLE else View.GONE
+            addView(label("🔑 קוד הורה"))
+            addView(body("4–8 ספרות. כשהטלפון של הילד נחסם, מקלידים את הקוד בטלפון שלו כדי לתת עוד זמן או לשנות הגדרות. לא לגלות לילדים!", size = 13f))
+        }
+        val pin1 = pinInput("קוד הורה")
+        val pin2 = pinInput("שוב, לאימות")
+        pinBox.addView(pin1); pinBox.addView(pin2)
+        addView(pinBox)
+        cards.forEach { c -> c.setOnClickListener { setupType = c.tag as String; cards.forEach { x -> select(x, x.tag == setupType) }; pinBox.visibility = if (setupType == "parent") View.VISIBLE else View.GONE } }
         addView(space(10))
         lateinit var next: TextView
         next = button("המשך", Kind.PRIMARY) {
             if (setupType.isEmpty()) return@button toast("בחרו למי Veila")
+            val pin = pin1.text.toString()
+            if (setupType == "parent") {
+                if (!PIN_RE.matches(pin)) return@button toast("קוד הורה: 4 עד 8 ספרות")
+                if (pin != pin2.text.toString()) return@button toast("הקודים לא זהים")
+            }
             val body = JSONObject().put("name", name.text.toString().trim()).put("account_type", setupType)
+            if (setupType == "parent") body.put("pin", pin)
             busy(next, { Account.api(this@MainActivity, "POST", "/api/me", body) }) { m ->
                 me = m
                 if (setupType == "self") ensureSelfDevice() else replace(::parentHome)
@@ -497,8 +527,127 @@ class MainActivity : Activity() {
             if (p.bedtime.enabled) addView(body("🌙 זמן מנוחה ${Bedtime.fmt(p.bedtime.start)}–${Bedtime.fmt(p.bedtime.end)}", size = 13f).apply { gravity = Gravity.CENTER })
         })
         addView(space(8))
-        addView(button("כניסת הורה", Kind.SECONDARY) { askParentLogin() })
-        addView(body("רק הורה יכול לשנות הגדרות, לתת עוד זמן או לנתק את המכשיר.", size = 12f).apply { gravity = Gravity.CENTER })
+        addView(button("🙋 בקשה מההורה / כניסת הורה", Kind.SECONDARY) { askKind = "time"; askTarget = ""; sentRequestId = ""; go(::askParent) })
+        addView(body("רק הורה יכול לשנות הגדרות או לתת עוד זמן.", size = 12f).apply { gravity = Gravity.CENTER })
+        recentAnswers()?.let { addView(it) }
+    }
+
+    /** The parent's latest answers to this device's requests. */
+    private fun recentAnswers(): View? {
+        val arr = runCatching { JSONArray(PolicyStore.prefs(this).getString(PolicyStore.KEY_REQUESTS, "[]")) }.getOrNull() ?: return null
+        val items = (0 until arr.length()).map { arr.getJSONObject(it) }.take(3)
+        if (items.isEmpty()) return null
+        return card(14).apply {
+            addView(title("הבקשות שלי", 15f))
+            items.forEach { r ->
+                val st = r.optString("status")
+                addView(body(
+                    "${REQUEST_TEXT[r.optString("kind")] ?: "בקשה"}${r.optString("target").let { if (it.isNotEmpty()) " · $it" else "" }}: " +
+                        when (st) { "approved" -> "✔ ${r.optString("answer")}"; "denied" -> "✕ ההורה לא אישר"; else -> "⏳ ממתינה" },
+                    if (st == "approved") Ui.LIME else if (st == "denied") Ui.AMBER else Ui.MUTED, 13f,
+                ))
+            }
+        }
+    }
+
+    /**
+     * "Get the parent's permission": from a block screen or the locked app. The child can send
+     * the parent a request, or the parent, standing here, types the parent code.
+     */
+    private fun askParent() = screen {
+        addView(backRow())
+        addView(title("קבלת רשות מההורה", 28f))
+        val what = when (askKind) {
+            "time" -> if (askTarget.isNotEmpty()) "עוד זמן ב-$askTarget" else "עוד זמן מסך"
+            "site" -> "גישה לאתר $askTarget"
+            "app" -> "גישה ל-$askTarget"
+            "content" -> "גישה לתוכן שנחסם" + if (askTarget.isNotEmpty()) " ($askTarget)" else ""
+            else -> ""
+        }
+        if (what.isNotEmpty()) addView(body("מבקשים: $what"))
+        if (askKind.isNotEmpty()) addView(card().apply {
+            addView(title("📨 שליחת בקשה להורה", 18f))
+            addView(body("ההורה יקבל את הבקשה באפליקציה ובאתר, ויוכל לאשר מרחוק.", size = 13f))
+            val status = body("", size = 14f)
+            addView(status)
+            lateinit var send: TextView
+            send = button("שלח בקשה", Kind.PRIMARY) {
+                busy(send, { RemoteSync.sendRequest(this@MainActivity, askKind, askTarget) }) { r ->
+                    sentRequestId = r.optString("id")
+                    send.visibility = View.GONE
+                    status.text = "⏳ הבקשה נשלחה. מחכים לתשובה מההורה…"
+                    status.setTextColor(Ui.TEXT)
+                    watchRequest(status)
+                }
+            }
+            addView(send)
+            if (sentRequestId.isNotEmpty()) { send.visibility = View.GONE; status.text = "⏳ הבקשה נשלחה. מחכים לתשובה מההורה…"; watchRequest(status) }
+        })
+        addView(card().apply {
+            addView(title("🔑 ההורה כאן?", 18f))
+            addView(body("מקלידים קוד הורה כדי לתת עוד זמן, לשחרר חסימה או לשנות הגדרות ישר מהמכשיר הזה.", size = 13f))
+            val pin = pinInput("קוד הורה")
+            addView(pin)
+            lateinit var open: TextView
+            open = button("כניסה", Kind.PRIMARY) {
+                val code = pin.text.toString()
+                if (code.length < 4) return@button toast("הקוד הוא 4 עד 8 ספרות")
+                busy(open, { verifyPin(code) }) { result ->
+                    when (result) {
+                        null -> {
+                            parentPin = code
+                            parentOnDevice = null
+                            parentName = ""
+                            PolicyStore.prefs(this@MainActivity).edit()
+                                .putLong(PolicyStore.KEY_PARENT_UNLOCK_UNTIL, System.currentTimeMillis() + PARENT_UNLOCK_MS).apply()
+                            replace(::parentOnThisDevice)
+                        }
+                        else -> { pin.setText(""); toast(result) }
+                    }
+                }
+            }
+            addView(open)
+            addView(linkText("כניסה עם האימייל והסיסמה של ההורה") { askParentLogin() })
+        })
+    }
+
+    /** Checks the parent code with the server, or on the device when offline. Null = correct. */
+    private fun verifyPin(code: String): String? = try {
+        RemoteSync.parentCheckPin(this, code)
+        PolicyStore.prefs(this).edit().putInt(PolicyStore.KEY_PIN_FAILS, 0).apply()
+        null
+    } catch (e: Account.ApiError) {
+        if (e.status != 0) e.message ?: "קוד שגוי"
+        else when (val r = PolicyStore.checkPinLocal(this, code)) {
+            PolicyStore.PinResult.Ok -> null
+            PolicyStore.PinResult.NoPin -> "אין אינטרנט, וההורה עוד לא הגדיר קוד הורה"
+            is PolicyStore.PinResult.Wrong -> "קוד שגוי (נשארו ${r.left} ניסיונות)"
+            is PolicyStore.PinResult.Blocked -> "יותר מדי ניסיונות. נסו שוב בעוד ${r.minutes} דק׳"
+        }
+    }
+
+    /** Polls for the parent's answer while the request screen is open. */
+    private fun watchRequest(status: TextView) {
+        val id = sentRequestId
+        status.postDelayed({
+            if (!visible || id.isEmpty() || id != sentRequestId || !status.isAttachedToWindow) return@postDelayed
+            bg({ runCatching { RemoteSync.sync(this) }; PolicyStore.prefs(this).getString(PolicyStore.KEY_REQUESTS, "[]") }, { raw ->
+                val arr = runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
+                val r = (0 until arr.length()).map { arr.getJSONObject(it) }.firstOrNull { it.optString("id") == id }
+                when (r?.optString("status")) {
+                    "approved" -> { status.text = "✔ ההורה אישר! ${r.optString("answer")}"; status.setTextColor(Ui.LIME); sentRequestId = "" }
+                    "denied" -> { status.text = "✕ ההורה לא אישר הפעם."; status.setTextColor(Ui.AMBER); sentRequestId = "" }
+                    else -> watchRequest(status)
+                }
+            }) { watchRequest(status) }
+        }, 8_000)
+    }
+
+    private fun pinInput(hint: String) = input(hint, InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD).apply {
+        textDirection = View.TEXT_DIRECTION_LTR
+        gravity = Gravity.CENTER
+        letterSpacing = 0.3f
+        filters = arrayOf(android.text.InputFilter.LengthFilter(8))
     }
 
     private fun askParentLogin() {
@@ -519,28 +668,42 @@ class MainActivity : Activity() {
                     s to RemoteSync.parentCheck(this, s)
                 }, { (s, check) ->
                     parentOnDevice = s
+                    parentPin = null
                     parentName = check.optString("parent_name")
                     PolicyStore.prefs(this).edit()
                         .putLong(PolicyStore.KEY_PARENT_UNLOCK_UNTIL, System.currentTimeMillis() + PARENT_UNLOCK_MS)
                         .putString(PolicyStore.KEY_CHILD_ID, check.optString("child_id"))
                         .apply()
                     replace(::parentOnThisDevice)
-                }) { e -> toast(e.message ?: "לא הצליח"); replace(::childLock) }
+                }) { e -> toast(e.message ?: "לא הצליח"); replace(::childLock); go(::askParent) }
             }
             .setNegativeButton("ביטול", null)
             .show()
     }
 
-    /** A parent signed in on the child's device: quick time controls, settings, disconnect. */
+    /** A parent on this child's device (signed in or with the parent code): the same API calls either way. */
+    private fun parentCall(body: JSONObject): JSONObject {
+        val s = parentOnDevice
+        val pin = parentPin
+        val childId = PolicyStore.prefs(this).getString(PolicyStore.KEY_CHILD_ID, "").orEmpty()
+        return when {
+            s != null -> Account.apiAs(s, "PUT", "/api/children/$childId", body)
+            pin != null -> RemoteSync.manage(this, pin, body)
+            else -> throw Account.ApiError("מצב ההורה הסתיים", 401)
+        }
+    }
+
+    /**
+     * A parent on the child's device: more time, lock, pause the filter, settings. There is
+     * deliberately no "disconnect" here: only the parent's own app or the website can remove
+     * a device, so a child who learns the code still cannot cut the parent off.
+     */
     private fun parentOnThisDevice() {
-        val s = parentOnDevice ?: return childLock()
+        if (parentOnDevice == null && parentPin == null) return childLock()
         val prefs = PolicyStore.prefs(this)
         val childId = prefs.getString(PolicyStore.KEY_CHILD_ID, "").orEmpty()
         val childName = prefs.getString(PolicyStore.KEY_CHILD_NAME, "").orEmpty().ifEmpty { "הילד" }
-        fun act(body: JSONObject, done: String) = bg({
-            Account.apiAs(s, "PUT", "/api/children/$childId", body)
-            RemoteSync.sync(this)
-        }) { toast(done); refreshCurrent() }
+        fun act(body: JSONObject, done: String) = bg({ parentCall(body); RemoteSync.sync(this) }) { toast(done); refreshCurrent() }
 
         screen {
             addView(pill("🔓 מצב הורה פעיל ל-10 דקות"))
@@ -549,6 +712,7 @@ class MainActivity : Activity() {
             val now = System.currentTimeMillis()
             val lock = prefs.getLong(PolicyStore.KEY_LOCK_UNTIL, 0)
             val pass = prefs.getLong(PolicyStore.KEY_PASS_UNTIL, 0)
+            val free = prefs.getLong(PolicyStore.KEY_FREE_UNTIL, 0)
             addView(card().apply {
                 addView(title("עוד זמן", 18f))
                 addView(body(if (pass > now) "יש זמן נוסף עד ${clock(pass)}. הגבלות הזמן מושהות עד אז." else "משהה את זמן המנוחה והמגבלות היומיות לזמן שתבחרו.", size = 13f))
@@ -559,6 +723,17 @@ class MainActivity : Activity() {
                     }
                 })
                 if (pass > now) addView(button("סיים את הזמן הנוסף", Kind.GHOST) { act(JSONObject().put("pass_minutes", 0), "הזמן הנוסף בוטל") })
+            })
+            addView(card().apply {
+                addView(title("שחרור חסימת תוכן", 18f))
+                addView(body(if (free > now) "הסינון מושהה עד ${clock(free)}." else "משהה את הסתרת התוכן (תמונות ומילים) לזמן קצר. אתרים ואפליקציות חסומים נשארים חסומים.", size = 13f))
+                if (free > now) addView(button("החזר את הסינון עכשיו", Kind.SECONDARY) { act(JSONObject().put("free_minutes", 0), "הסינון חזר") })
+                else addView(row().apply {
+                    listOf(10, 30, 60).forEach { m ->
+                        addView(button("$m דק׳", Kind.SECONDARY) { act(JSONObject().put("free_minutes", m), "הסינון הושהה ל-$m דקות") }
+                            .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
+                    }
+                })
             })
             addView(card().apply {
                 addView(title("נעילה", 18f))
@@ -572,30 +747,17 @@ class MainActivity : Activity() {
                     }
                 })
             })
-            addView(button("⚙ עריכת ההגדרות של $childName", Kind.SECONDARY) { go { editorScreen(childId, childName, s) } })
+            addView(button("⚙ עריכת ההגדרות של $childName", Kind.SECONDARY) { go { editorScreen(childId, childName, onDevice = true) } })
             addView(button("בדיקת מערכת", Kind.GHOST) { startActivity(Intent(this@MainActivity, TestActivity::class.java)) })
             addView(button("הגדרות נגישות", Kind.GHOST) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
-            addView(button("נתק את המכשיר מההורים", Kind.DANGER) {
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("לנתק את המכשיר?")
-                    .setMessage("המכשיר יפסיק לקבל הגדרות ממך, והאפליקציה תיפתח. אפשר לחבר שוב עם קוד חדש.")
-                    .setPositiveButton("נתק") { _, _ ->
-                        val id = prefs.getString(PolicyStore.KEY_DEVICE_TOKEN, "").orEmpty().substringBefore('.')
-                        bg({ runCatching { Account.apiAs(s, "DELETE", "/api/devices/$id") } }) {
-                            RemoteSync.unpairLocally(this@MainActivity)
-                            parentOnDevice = null
-                            replace(::welcome)
-                        }
-                    }
-                    .setNegativeButton("ביטול", null)
-                    .show()
-            })
-            addView(button("סיום", Kind.PRIMARY) { endParentMode() })
+            addView(button("סיום מצב הורה", Kind.PRIMARY) { endParentMode() })
+            addView(body("כדי לנתק את המכשיר לגמרי: מהאפליקציה בטלפון של ההורה או מהאתר.", size = 12f).apply { gravity = Gravity.CENTER })
         }
     }
 
     private fun endParentMode() {
         parentOnDevice = null
+        parentPin = null
         PolicyStore.prefs(this).edit().remove(PolicyStore.KEY_PARENT_UNLOCK_UNTIL).apply()
         replace(::childLock)
     }
@@ -613,6 +775,13 @@ class MainActivity : Activity() {
                     addView(pill(m.optJSONObject("family")?.optString("name")?.ifEmpty { null } ?: "המשפחה שלי"))
                     addView(title("שלום${if (name.isNotEmpty()) ", $name" else ""} 👋", 28f))
                     addView(space(6))
+                    requestsCard(m)?.let { addView(it) }
+                    if (m.optJSONObject("family")?.optBoolean("has_pin") == false) addView(card(16).apply {
+                        background = Ui.rounded(this@MainActivity, Color.argb(26, 255, 194, 122), 22, 1, Color.argb(90, 255, 194, 122))
+                        addView(title("🔑 עוד לא הגדרתם קוד הורה", 16f, Ui.AMBER))
+                        addView(body("בעזרתו פותחים את הטלפון של הילד כשהוא נחסם.", Ui.TEXT, 13f))
+                        addView(button("הגדרת קוד הורה", Kind.SECONDARY) { changePin(false) })
+                    })
                     val kids = m.optJSONArray("children") ?: JSONArray()
                     for (i in 0 until kids.length()) addView(childCard(kids.getJSONObject(i)).also { rise(it, i * 70L) })
                     addView(addChildCard())
@@ -625,10 +794,63 @@ class MainActivity : Activity() {
                 else -> profileTab(m)
             }
         }
+        RequestWatcher.notifyNew(this, m)
+        if (!askedNotifications && android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            askedNotifications = true
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
+        }
+        runCatching { RequestWatcher.schedule(this) }
         // Keep it fresh while it is open.
         frame.postDelayed({
             if (visible && stack.size == 1 && me === m) bg({ Account.api(this, "GET", "/api/me") }, { me = it; if (stack.size == 1) refreshCurrent() }) {}
         }, 30_000)
+    }
+
+    /** Requests from the children, waiting for an answer. */
+    private fun requestsCard(m: JSONObject): View? {
+        val all = m.optJSONArray("requests") ?: return null
+        val pending = (0 until all.length()).map { all.getJSONObject(it) }.filter { it.optString("status") == "pending" }
+        if (pending.isEmpty()) return null
+        return card(16).apply {
+            background = Ui.rounded(this@MainActivity, Color.argb(30, 198, 244, 50), 22, 2, Ui.LIME)
+            addView(title("🙋 בקשות ממתינות (${pending.size})", 18f))
+            pending.forEach { r ->
+                val kind = r.optString("kind")
+                addView(body("${r.optString("child_name").ifEmpty { "הילד" }} ${REQUEST_VERB[kind] ?: "מבקש"}${r.optString("target").let { if (it.isNotEmpty()) ": $it" else "" }} · ${ago(r.optLong("created_at"))}", Ui.TEXT, 14f).apply { setPadding(0, dp(10), 0, dp(4)) })
+                fun answer(approve: Boolean, minutes: Int = 30) = bg({
+                    Account.api(this@MainActivity, "POST", "/api/requests/${r.optString("id")}", JSONObject().put("approve", approve).put("minutes", minutes))
+                    Account.api(this@MainActivity, "GET", "/api/me")
+                }) { me = it; toast(if (approve) "✔ אושר" else "הבקשה נדחתה"); refreshCurrent() }
+                addView(row().apply {
+                    val opts = if (kind == "site" || kind == "app") listOf(0) else listOf(15, 30, 60)
+                    opts.forEach { min ->
+                        addView(button(if (min == 0) "✔ אשר" else "✔ $min דק׳", Kind.PRIMARY) { answer(true, if (min == 0) 30 else min) }
+                            .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) } })
+                    }
+                    addView(button("✕", Kind.GHOST) { answer(false) }.apply { layoutParams = LinearLayout.LayoutParams(dp(56), -2).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) } })
+                })
+            }
+        }
+    }
+
+    /** Sets or changes the family's parent code. */
+    private fun changePin(has: Boolean) {
+        val box = column(20).apply { setPadding(dp(22), dp(10), dp(22), 0) }
+        box.addView(body("4–8 ספרות. מקלידים אותו בטלפון של הילד כשהוא נחסם.", size = 13f))
+        val p1 = pinInput("קוד חדש"); val p2 = pinInput("שוב, לאימות")
+        box.addView(p1); box.addView(p2)
+        AlertDialog.Builder(this).setTitle(if (has) "החלפת קוד הורה" else "קוד הורה")
+            .setView(box)
+            .setPositiveButton("שמור") { _, _ ->
+                val pin = p1.text.toString()
+                when {
+                    !PIN_RE.matches(pin) -> toast("קוד הורה: 4 עד 8 ספרות")
+                    pin != p2.text.toString() -> toast("הקודים לא זהים")
+                    else -> bg({ Account.api(this, "POST", "/api/me", JSONObject().put("pin", pin)) }) { me = it; toast("✔ קוד ההורה נשמר"); refreshCurrent() }
+                }
+            }
+            .setNegativeButton("ביטול", null).show()
     }
 
     private fun tabBar(tabs: List<Pair<String, String>>) = row(Gravity.CENTER).apply {
@@ -767,7 +989,7 @@ class MainActivity : Activity() {
         addView(next)
     }
 
-    private fun connectDevice(childId: String, name: String) = screen {
+    private fun connectDevice(childId: String, name: String): Unit = screen {
         addView(backRow())
         addView(title("חיבור מכשיר של $name", 26f))
         addView(body("במכשיר של $name: מתקינים את Veila, לוחצים \"הגדרת מכשיר ילד\" ומקלידים את הקוד."))
@@ -791,7 +1013,8 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(14), 0, dp(4)) }
                 setOnClickListener { copy(code); toast("הקוד הועתק") }
             })
-            holder.addView(body("הקוד בתוקף 24 שעות ולשימוש אחד.", size = 12f).apply { gravity = Gravity.CENTER })
+            holder.addView(body("בתוקף עד ${java.text.SimpleDateFormat("EEE HH:mm", java.util.Locale("he")).format(java.util.Date(r.optLong("expires_at")))} · לשימוש אחד", size = 12f).apply { gravity = Gravity.CENTER })
+            holder.addView(linkText("🔄 צור קוד חדש (הקוד הקודם יבוטל)") { refreshCurrent() })
             holder.addView(button("📤 שלח קישור התקנה", Kind.PRIMARY) {
                 val text = "היי $name! כדי לחבר את המכשיר ל-Veila: פותחים את הקישור $link ומתקינים את האפליקציה. אחר כך לוחצים \"הגדרת מכשיר ילד\" ומקלידים את הקוד $code"
                 startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
@@ -856,6 +1079,16 @@ class MainActivity : Activity() {
                         .show()
                 })
                 if (pass > now) addView(button("בטל זמן נוסף", Kind.GHOST) { act(JSONObject().put("pass_minutes", 0), "הזמן הנוסף בוטל") })
+                val free = c.optLong("free_until")
+                if (free > now) {
+                    addView(pill("⏸ הסינון מושהה עד ${clock(free)}", Ui.AMBER))
+                    addView(button("החזר את הסינון עכשיו", Kind.GHOST) { act(JSONObject().put("free_minutes", 0), "הסינון חזר") })
+                } else addView(button("⏸ השהה סינון תוכן…", Kind.GHOST) {
+                    val opts = listOf(10 to "ל-10 דקות", 30 to "לחצי שעה", 60 to "לשעה")
+                    AlertDialog.Builder(this@MainActivity).setTitle("להשהות את הסתרת התוכן אצל $name?")
+                        .setItems(opts.map { it.second }.toTypedArray()) { _, i -> act(JSONObject().put("free_minutes", opts[i].first), "הסינון הושהה") }
+                        .show()
+                })
             })
             addView(card().apply {
                 addView(row().apply {
@@ -945,14 +1178,15 @@ class MainActivity : Activity() {
      * Edits a child's settings (or the self user's) on a copy, with a save bar.
      * [parent] is a parent session on the child's own device.
      */
-    private fun editorScreen(childId: String, name: String, parent: Account.Session? = null) {
-        val c = if (parent == null) childJson(childId) else null
+    private fun editorScreen(childId: String, name: String, onDevice: Boolean = false) {
+        val c = if (!onDevice) childJson(childId) else null
         val self = c?.optString("kind") == "self"
         val source = when {
             c != null -> c.optJSONObject("pending") ?: c.optJSONObject("settings") ?: JSONObject()
             else -> JSONObject().put("policy", PolicyStore.load(this).toJson())
                 .put("blur", PolicyStore.blurStrength(this)).put("speed", PolicyStore.speed(this))
                 .put("pin", PolicyStore.prefs(this).getString(PolicyStore.KEY_PIN, "").orEmpty())
+                .put("block_color", PolicyStore.blockColor(this))
         }
         val original = Draft.fromJson(source)
         val draft = original.copy()
@@ -977,7 +1211,7 @@ class MainActivity : Activity() {
             saveBtn = button("שמור", Kind.PRIMARY) {
                 busy(saveBtn, {
                     val body = JSONObject().put("settings", draft.toJson())
-                    val r = if (parent != null) Account.apiAs(parent, "PUT", "/api/children/$childId", body)
+                    val r = if (onDevice) parentCall(body)
                     else Account.api(this@MainActivity, "PUT", "/api/children/$childId", body)
                     if (PolicyStore.isManaged(this@MainActivity)) runCatching { RemoteSync.sync(this@MainActivity) }
                     r
@@ -1027,7 +1261,7 @@ class MainActivity : Activity() {
         addView(title("פעילות", 28f))
         val items = m.optJSONArray("activity") ?: JSONArray()
         if (items.length() == 0) { addView(body("עוד אין פעילות.")); return }
-        val icons = mapOf("lock" to "🔒", "pass" to "⏱", "settings" to "⚙", "device" to "📱", "child" to "🧒", "member" to "👥", "account" to "✨")
+        val icons = mapOf("lock" to "🔒", "pass" to "⏱", "settings" to "⚙", "device" to "📱", "child" to "🧒", "member" to "👥", "account" to "✨", "request" to "🙋", "guard" to "🛡")
         addView(card(8).apply {
             for (i in 0 until items.length()) {
                 val a = items.getJSONObject(i)
@@ -1072,6 +1306,12 @@ class MainActivity : Activity() {
             addView(body("נשארו $days ימים. כל התכונות פתוחות.", Ui.TEXT, 14f))
         })
         if (profile.optString("account_type") == "parent") {
+            val has = m.optJSONObject("family")?.optBoolean("has_pin") == true
+            addView(card().apply {
+                addView(title("🔑 קוד הורה", 18f))
+                addView(body(if (has) "✔ מוגדר. בעזרתו פותחים את הטלפון של הילד כשהוא נחסם: עוד זמן, שחרור חסימה, שינוי הגדרות." else "⚠ עוד לא הוגדר.", if (has) Ui.TEXT else Ui.AMBER, 13f))
+                addView(button(if (has) "החלפת קוד הורה" else "הגדרת קוד הורה", if (has) Kind.GHOST else Kind.PRIMARY) { changePin(has) })
+            })
             addView(card().apply {
                 addView(title("הורים במשפחה", 18f))
                 val members = m.optJSONObject("family")?.optJSONArray("members") ?: JSONArray()
@@ -1115,6 +1355,7 @@ class MainActivity : Activity() {
                 .setPositiveButton("התנתק") { _, _ ->
                     bg({
                         Account.signOut(this@MainActivity)
+                        runCatching { RequestWatcher.cancel(this@MainActivity) }
                         if (PolicyStore.isManaged(this@MainActivity) && !PolicyStore.isChildDevice(this@MainActivity)) RemoteSync.unpairLocally(this@MainActivity)
                     }) { me = null; tab = "kids"; replace(::welcome) }
                 }
@@ -1283,6 +1524,13 @@ class MainActivity : Activity() {
 
     companion object {
         const val EXTRA_PARENT_LOGIN = "parent_login"
+        /** From a block screen: open "get the parent's permission" with what was blocked. */
+        const val EXTRA_ASK_PARENT = "ask_parent"
+        const val EXTRA_REQUEST_KIND = "request_kind"
+        const val EXTRA_REQUEST_TARGET = "request_target"
         private const val PARENT_UNLOCK_MS = 10 * 60_000L
+        private val PIN_RE = Regex("^\\d{4,8}$")
+        private val REQUEST_TEXT = mapOf("time" to "עוד זמן", "site" to "אתר", "app" to "אפליקציה", "content" to "תוכן")
+        private val REQUEST_VERB = mapOf("time" to "מבקש עוד זמן", "site" to "מבקש לפתוח אתר", "app" to "מבקש לפתוח אפליקציה", "content" to "מבקש לראות תוכן שנחסם")
     }
 }

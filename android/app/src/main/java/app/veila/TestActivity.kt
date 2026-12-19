@@ -14,6 +14,7 @@ import app.veila.Ui.body
 import app.veila.Ui.button
 import app.veila.Ui.card
 import app.veila.Ui.column
+import app.veila.Ui.input
 import app.veila.Ui.title
 import kotlin.concurrent.thread
 
@@ -54,8 +55,17 @@ class TestActivity : Activity() {
         text.addView(body("חיפוש: קזינו", Ui.TEXT, 18f).apply { setPadding(0, 40, 0, 40) })
         root.addView(text)
 
+        val typing = card()
+        typing.addView(title("3. מחיקת מילה חסומה בזמן הקלדה", 18f))
+        typing.addView(body(
+            "הקלידו כאן ${if (word != null) "את המילה \"$word\" או " else ""}\"${Keywords.TEST_TRIGGER}\". " +
+                "ברגע שהמילה נכתבת היא אמורה להימחק, כאילו לא נכתבה.",
+        ))
+        typing.addView(input("הקלידו כאן…"))
+        root.addView(typing)
+
         val model = card()
-        model.addView(title("3. מודל התמונות בתוך הטלפון", 18f))
+        model.addView(title("4. מודל התמונות בתוך הטלפון", 18f))
         val result: TextView = body("לחץ כדי למדוד את מהירות הזיהוי במכשיר שלך.")
         model.addView(button("הרץ בדיקת מהירות") {
             result.text = "בודק…"

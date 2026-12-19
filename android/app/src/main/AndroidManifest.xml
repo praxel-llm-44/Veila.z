@@ -4,6 +4,9 @@
     <!-- Internet is used for the account and parent control (settings and screen time).
          Images and screen content are checked on the phone and never sent anywhere. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- A parent is told when a child asks for more time or to open something. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -40,6 +43,11 @@
         <activity
             android:name=".TestActivity"
             android:exported="false" />
+
+        <service
+            android:name=".RequestWatcher"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <service
             android:name=".VeilaAccessibilityService"
