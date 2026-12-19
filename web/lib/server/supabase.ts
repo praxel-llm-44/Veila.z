@@ -3,9 +3,9 @@
  * REST API with the secret key for the tables (all of which have RLS with no policies).
  */
 
-export const SUPABASE_URL = process.env.SUPABASE_URL ?? "https://gtajyekmaksmravufzap.supabase.co";
+export const SUPABASE_URL = process.env.SUPABASE_URL ?? "https://rxibebuzchrdqtuuuswm.supabase.co";
 export const SUPABASE_PUBLISHABLE_KEY =
-  process.env.SUPABASE_PUBLISHABLE_KEY ?? "sb_publishable_rIKXv47OX1Agsulkp7xH4g_onJnSX7U";
+  process.env.SUPABASE_PUBLISHABLE_KEY ?? "sb_publishable_ZGQbWvQRiJDdWSDsiKRXLA_uGrCGpNW";
 const SECRET = process.env.SUPABASE_SECRET_KEY;
 
 export class ConfigError extends Error {}

@@ -11,8 +11,8 @@ import java.net.URL
  * password), and calls to the Veila server as that user. Only public keys live in the app.
  */
 object Account {
-    private const val SUPABASE_URL = "https://gtajyekmaksmravufzap.supabase.co"
-    private const val SUPABASE_KEY = "sb_publishable_rIKXv47OX1Agsulkp7xH4g_onJnSX7U"
+    private const val SUPABASE_URL = "https://rxibebuzchrdqtuuuswm.supabase.co"
+    private const val SUPABASE_KEY = "sb_publishable_ZGQbWvQRiJDdWSDsiKRXLA_uGrCGpNW"
     val BASE: String = BuildConfig.API_BASE
 
     class ApiError(message: String, val status: Int = 0) : Exception(message)

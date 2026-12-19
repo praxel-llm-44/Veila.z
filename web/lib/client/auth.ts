@@ -2,8 +2,8 @@
 
 /* Sign-in with Supabase Auth over plain HTTP. Only public values live here. */
 
-export const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "https://gtajyekmaksmravufzap.supabase.co";
-export const SUPABASE_KEY = "sb_publishable_rIKXv47OX1Agsulkp7xH4g_onJnSX7U";
+export const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "https://rxibebuzchrdqtuuuswm.supabase.co";
+export const SUPABASE_KEY = "sb_publishable_ZGQbWvQRiJDdWSDsiKRXLA_uGrCGpNW";
 const STORE = "veila.session";
 
 export type AuthSession = { access_token: string; refresh_token: string; expires_at: number; email: string };
