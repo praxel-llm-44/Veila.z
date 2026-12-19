@@ -19,21 +19,39 @@ object RemoteSync {
 
     /** Connects this phone to a parent with the code shown on the parent's screen. */
     fun pair(ctx: Context, code: String, name: String) {
-        val res = post("/api/device/pair", null, JSONObject().put("code", code.trim().uppercase()).put("name", name))
+        val clean = code.uppercase().filter { it.isLetterOrDigit() }
+        val res = post("/api/device/pair", null, JSONObject().put("code", clean).put("name", name))
         val token = res.optString("device_token")
         if (token.isEmpty()) throw SyncError(res.optString("error", "הקוד לא תקין"))
         PolicyStore.prefs(ctx).edit()
             .putString(PolicyStore.KEY_DEVICE_TOKEN, token)
             .putString(PolicyStore.KEY_DEVICE_NAME, name)
+            .putString(PolicyStore.KEY_DEVICE_KIND, res.optString("kind", "child"))
+            .putString(PolicyStore.KEY_CHILD_NAME, res.optString("child_name"))
+            .remove(PolicyStore.KEY_REMOTE_VERSION)
             .apply()
         sync(ctx)
+    }
+
+    /** A parent signed in on this device: checks the account manages it. */
+    fun parentCheck(ctx: Context, parent: Account.Session): JSONObject {
+        val token = PolicyStore.prefs(ctx).getString(PolicyStore.KEY_DEVICE_TOKEN, null) ?: throw SyncError("unpaired")
+        return Account.call("POST", "$BASE/api/device/parent-check", JSONObject(), mapOf(
+            "Authorization" to "Bearer $token",
+            "X-Parent-Token" to parent.access,
+        ))
     }
 
     fun unpairLocally(ctx: Context) {
         PolicyStore.prefs(ctx).edit()
             .remove(PolicyStore.KEY_DEVICE_TOKEN)
             .remove(PolicyStore.KEY_LOCK_UNTIL)
+            .remove(PolicyStore.KEY_PASS_UNTIL)
             .remove(PolicyStore.KEY_REMOTE_VERSION)
+            .remove(PolicyStore.KEY_DEVICE_KIND)
+            .remove(PolicyStore.KEY_CHILD_NAME)
+            .remove(PolicyStore.KEY_CHILD_ID)
+            .remove(PolicyStore.KEY_PARENT_UNLOCK_UNTIL)
             .apply()
     }
 
@@ -63,6 +81,10 @@ object RemoteSync {
         val edit = prefs.edit().putLong(PolicyStore.KEY_LAST_SYNC, System.currentTimeMillis())
         res.optString("name").takeIf { it.isNotEmpty() }?.let { edit.putString(PolicyStore.KEY_DEVICE_NAME, it) }
         edit.putLong(PolicyStore.KEY_LOCK_UNTIL, res.optLong("lock_until", 0))
+        edit.putLong(PolicyStore.KEY_PASS_UNTIL, res.optLong("pass_until", 0))
+        res.optString("kind").takeIf { it.isNotEmpty() }?.let { edit.putString(PolicyStore.KEY_DEVICE_KIND, it) }
+        res.optString("child_name").takeIf { it.isNotEmpty() }?.let { edit.putString(PolicyStore.KEY_CHILD_NAME, it) }
+        res.optString("child_id").takeIf { it.isNotEmpty() }?.let { edit.putString(PolicyStore.KEY_CHILD_ID, it) }
         val version = res.optInt("version", 0)
         res.optJSONObject("settings")?.let { s ->
             if (version != prefs.getInt(PolicyStore.KEY_REMOTE_VERSION, -1)) {

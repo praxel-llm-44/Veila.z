@@ -1,0 +1,148 @@
+package app.veila
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * The Veila account on this phone: sign-up and sign-in with Supabase Auth (e-mail and
+ * password), and calls to the Veila server as that user. Only public keys live in the app.
+ */
+object Account {
+    private const val SUPABASE_URL = "https://gtajyekmaksmravufzap.supabase.co"
+    private const val SUPABASE_KEY = "sb_publishable_rIKXv47OX1Agsulkp7xH4g_onJnSX7U"
+    val BASE: String = BuildConfig.API_BASE
+
+    class ApiError(message: String, val status: Int = 0) : Exception(message)
+
+    data class Session(val access: String, val refresh: String, val expiresAt: Long, val email: String) {
+        fun toJson() = JSONObject().put("a", access).put("r", refresh).put("e", expiresAt).put("m", email).toString()
+        companion object {
+            fun parse(s: String?) = runCatching {
+                val o = JSONObject(s!!)
+                Session(o.getString("a"), o.getString("r"), o.getLong("e"), o.optString("m"))
+            }.getOrNull()
+        }
+    }
+
+    private val HE = mapOf(
+        "invalid_credentials" to "האימייל או הסיסמה לא נכונים",
+        "email_not_confirmed" to "צריך לאשר את האימייל קודם. חפשו את המייל מ-Veila (גם בספאם).",
+        "user_already_exists" to "כבר יש חשבון עם האימייל הזה. נסו להתחבר.",
+        "email_exists" to "כבר יש חשבון עם האימייל הזה. נסו להתחבר.",
+        "weak_password" to "הסיסמה חלשה מדי. לפחות 8 תווים, עם אותיות ומספרים.",
+        "over_email_send_rate_limit" to "נשלחו יותר מדי מיילים. חכו כמה דקות ונסו שוב.",
+        "over_request_rate_limit" to "יותר מדי ניסיונות. חכו דקה ונסו שוב.",
+        "validation_failed" to "האימייל לא תקין",
+        "email_address_invalid" to "האימייל לא תקין",
+    )
+
+    fun session(ctx: Context): Session? = Session.parse(PolicyStore.prefs(ctx).getString(PolicyStore.KEY_SESSION, null))
+    fun signedIn(ctx: Context) = session(ctx) != null
+
+    private fun store(ctx: Context, o: JSONObject, fallbackEmail: String = ""): Session {
+        val s = Session(
+            o.getString("access_token"),
+            o.getString("refresh_token"),
+            System.currentTimeMillis() + o.optLong("expires_in", 3600) * 1000,
+            o.optJSONObject("user")?.optString("email")?.takeIf { it.isNotEmpty() } ?: fallbackEmail,
+        )
+        PolicyStore.prefs(ctx).edit().putString(PolicyStore.KEY_SESSION, s.toJson()).apply()
+        return s
+    }
+
+    /** Signs in without keeping the session (a parent on the child's phone). */
+    fun signInTransient(email: String, password: String): Session {
+        val o = auth("token?grant_type=password", JSONObject().put("email", email.trim()).put("password", password))
+        return Session(o.getString("access_token"), o.getString("refresh_token"), System.currentTimeMillis() + o.optLong("expires_in", 3600) * 1000, email.trim())
+    }
+
+    fun signIn(ctx: Context, email: String, password: String): Session =
+        store(ctx, auth("token?grant_type=password", JSONObject().put("email", email.trim()).put("password", password)), email.trim())
+
+    /** True when signed in right away; false when the e-mail must be confirmed first. */
+    fun signUp(ctx: Context, email: String, password: String, name: String): Boolean {
+        val redirect = java.net.URLEncoder.encode("$BASE/login?confirmed=1", "UTF-8")
+        val o = auth("signup?redirect_to=$redirect", JSONObject().put("email", email.trim()).put("password", password).put("data", JSONObject().put("name", name)))
+        if (o.has("access_token")) { store(ctx, o, email.trim()); return true }
+        return false
+    }
+
+    fun resend(email: String) { auth("resend", JSONObject().put("type", "signup").put("email", email.trim())) }
+
+    fun sendReset(email: String) {
+        val redirect = java.net.URLEncoder.encode("$BASE/login?reset=1", "UTF-8")
+        auth("recover?redirect_to=$redirect", JSONObject().put("email", email.trim()))
+    }
+
+    fun signOut(ctx: Context) {
+        val s = session(ctx)
+        PolicyStore.prefs(ctx).edit().remove(PolicyStore.KEY_SESSION).remove(PolicyStore.KEY_ACCOUNT_TYPE).apply()
+        if (s != null) runCatching { auth("logout", JSONObject(), s.access) }
+    }
+
+    @Synchronized
+    private fun fresh(ctx: Context): Session {
+        val s = session(ctx) ?: throw ApiError("צריך להתחבר", 401)
+        if (s.expiresAt - System.currentTimeMillis() > 60_000) return s
+        return try {
+            store(ctx, auth("token?grant_type=refresh_token", JSONObject().put("refresh_token", s.refresh)), s.email)
+        } catch (e: ApiError) {
+            if (e.status in 400..499) PolicyStore.prefs(ctx).edit().remove(PolicyStore.KEY_SESSION).apply()
+            throw ApiError("צריך להתחבר מחדש", 401)
+        }
+    }
+
+    /** Calls the Veila API as the signed-in user. Off the main thread. */
+    fun api(ctx: Context, method: String, path: String, body: JSONObject? = null): JSONObject =
+        call(method, "$BASE$path", body, mapOf("Authorization" to "Bearer ${fresh(ctx).access}"))
+
+    /** Calls the Veila API with an explicit session (a parent on the child's phone). */
+    fun apiAs(s: Session, method: String, path: String, body: JSONObject? = null): JSONObject =
+        call(method, "$BASE$path", body, mapOf("Authorization" to "Bearer ${s.access}"))
+
+    private fun auth(path: String, body: JSONObject, token: String? = null): JSONObject {
+        val headers = mutableMapOf("apikey" to SUPABASE_KEY)
+        if (token != null) headers["Authorization"] = "Bearer $token"
+        return call("POST", "$SUPABASE_URL/auth/v1/$path", body, headers) { o ->
+            val code = o.optString("error_code").ifEmpty { o.optString("code") }.ifEmpty { o.optString("error") }
+            HE[code] ?: o.optString("msg").ifEmpty { o.optString("error_description") }.ifEmpty { "משהו השתבש, נסו שוב" }
+        }
+    }
+
+    fun call(
+        method: String,
+        url: String,
+        body: JSONObject?,
+        headers: Map<String, String>,
+        errorText: (JSONObject) -> String = { it.optString("error").ifEmpty { "שגיאת שרת" } },
+    ): JSONObject {
+        val c = try {
+            URL(url).openConnection() as HttpURLConnection
+        } catch (e: Exception) {
+            throw ApiError("אין חיבור לאינטרנט")
+        }
+        try {
+            c.requestMethod = method
+            c.connectTimeout = 12_000
+            c.readTimeout = 20_000
+            c.setRequestProperty("Content-Type", "application/json")
+            headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+            if (body != null) {
+                c.doOutput = true
+                c.outputStream.use { it.write(body.toString().toByteArray()) }
+            }
+            val code = c.responseCode
+            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            val json = runCatching { JSONObject(text) }.getOrElse { runCatching { JSONObject().put("items", JSONArray(text)) }.getOrDefault(JSONObject()) }
+            if (code !in 200..299) throw ApiError(errorText(json), code)
+            return json
+        } catch (e: java.io.IOException) {
+            throw ApiError("אין חיבור לאינטרנט")
+        } finally {
+            c.disconnect()
+        }
+    }
+}

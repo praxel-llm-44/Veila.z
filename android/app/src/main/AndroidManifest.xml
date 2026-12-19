@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Internet is used only when a parent connects this phone (settings and screen time).
+    <!-- Internet is used for the account and parent control (settings and screen time).
          Images and screen content are checked on the phone and never sent anywhere. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <queries>
@@ -21,10 +21,19 @@
 
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Links from the parent: veila://join?code=... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="veila" android:host="join" />
             </intent-filter>
         </activity>
 

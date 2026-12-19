@@ -82,7 +82,9 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     }
 
     override fun onSharedPreferenceChanged(prefs: SharedPreferences?, key: String?) {
-        if (key == PolicyStore.KEY_LOCK_UNTIL) { requestScan(0); return }
+        if (key == PolicyStore.KEY_LOCK_UNTIL || key == PolicyStore.KEY_PASS_UNTIL || key == PolicyStore.KEY_PARENT_UNLOCK_UNTIL) {
+            requestScan(0); return
+        }
         if (key != PolicyStore.KEY_POLICY && key != PolicyStore.KEY_BLUR && key != PolicyStore.KEY_SPEED) return
         policy = PolicyStore.load(this)
         speed = speedFor(PolicyStore.speed(this))
@@ -202,6 +204,8 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             val until = SimpleDateFormat("HH:mm", Locale.US).format(Date(lockUntil))
             return "lock" to "🔒 ההורה נעל את המכשיר עד $until"
         }
+        // Extra time from a parent pauses bedtime and the limits.
+        if (PolicyStore.prefs(this).getLong(PolicyStore.KEY_PASS_UNTIL, 0) > now) return null
         val cal = Calendar.getInstance()
         val minute = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
         if (p.bedtime.activeAt(cal.get(Calendar.DAY_OF_WEEK), minute)) {
@@ -217,6 +221,33 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             }
         }
         return null
+    }
+
+    /**
+     * On a child's device, the screens that would switch Veila off (its accessibility page, app
+     * info, uninstall) are covered, unless a parent signed in on the device a few minutes ago.
+     */
+    private fun tamperGate(pkg: String): Boolean {
+        if (!PolicyStore.isChildDevice(this) || PolicyStore.parentUnlocked(this)) return false
+        val guarded = pkg == "com.android.settings" || pkg.contains("packageinstaller") ||
+            pkg == "com.samsung.android.settings" || pkg == "com.google.android.permissioncontroller" ||
+            pkg == "com.samsung.accessibility"
+        if (!guarded) return false
+        val name = getString(R.string.app_name)
+        var found = false
+        for (w in windows) {
+            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val root = w.root ?: continue
+            if (root.packageName?.toString() != pkg) continue
+            walk(root, 0) { n ->
+                if (!found) {
+                    val t = n.text?.toString() ?: n.contentDescription?.toString()
+                    if (t != null && t.contains(name, ignoreCase = true)) found = true
+                }
+            }
+            if (found) break
+        }
+        return found
     }
 
     // ---------------------------------------------------------------- scanning
@@ -244,7 +275,11 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
         val p = policy
 
-        // Whole-app gates: time limits, parent lock, blocked apps.
+        // Whole-app gates: tampering, time limits, parent lock, blocked apps.
+        if (pkg != null && tamperGate(pkg)) {
+            fullScreenVeil("guard", "🛡 ההגדרות של Veila מוגנות")
+            return
+        }
         if (pkg != null) {
             timeGate(pkg, p)?.let { (kind, message) ->
                 fullScreenVeil(kind, message)

@@ -5,8 +5,8 @@ const SYNC_MIN = 3;
 const today = () => new Date().toLocaleDateString("sv-SE"); // yyyy-mm-dd
 
 async function state() {
-  const s = await chrome.storage.local.get(["token", "name", "settings", "version", "lockUntil", "usage", "blocked", "lastSync"]);
-  return { settings: VEILA_DEFAULT_SETTINGS, version: 0, lockUntil: 0, blocked: 0, ...s };
+  const s = await chrome.storage.local.get(["token", "name", "settings", "version", "lockUntil", "passUntil", "childName", "usage", "blocked", "lastSync"]);
+  return { settings: VEILA_DEFAULT_SETTINGS, version: 0, lockUntil: 0, passUntil: 0, blocked: 0, ...s };
 }
 
 chrome.runtime.onInstalled.addListener(setup);
@@ -46,11 +46,11 @@ async function sync() {
       version: s.version, platform: "browser", service_on: true, blocked_count: s.blocked,
       app_version: chrome.runtime.getManifest().version, model: browserName(), usage_min,
     });
-    const patch = { lockUntil: r.lock_until || 0, lastSync: Date.now(), name: r.name || s.name };
+    const patch = { lockUntil: r.lock_until || 0, passUntil: r.pass_until || 0, childName: r.child_name || s.childName || "", lastSync: Date.now(), name: r.name || s.name };
     if (r.settings) Object.assign(patch, { settings: r.settings, version: r.version });
     await chrome.storage.local.set(patch);
   } catch (e) {
-    if (e.unpaired) await chrome.storage.local.remove(["token", "version", "lockUntil"]);
+    if (e.unpaired) await chrome.storage.local.remove(["token", "version", "lockUntil", "passUntil", "childName"]);
     throw e;
   }
 }
@@ -97,11 +97,13 @@ async function gate(url) {
     const t = new Date(s.lockUntil).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
     return { kind: "lock", msg: `🔒 ההורה נעל את המחשב עד ${t}` };
   }
-  if (bedtimeActive(p.bedtime)) return { kind: "bedtime", msg: `🌙 זמן מנוחה. אפשר להמשיך ב-${p.bedtime.end}` };
+  // Extra time from a parent pauses bedtime and the limits.
+  const onPass = s.passUntil > Date.now();
+  if (!onPass && bedtimeActive(p.bedtime)) return { kind: "bedtime", msg: `🌙 זמן מנוחה. אפשר להמשיך ב-${p.bedtime.end}` };
   const sites = s.usage?.day === today() ? s.usage.sites : {};
   const total = Object.values(sites).reduce((a, b) => a + b, 0);
-  if (p.daily_limit_min > 0 && total >= p.daily_limit_min * 60) return { kind: "daily", msg: "⏰ זמן המסך להיום נגמר. נתראה מחר!" };
-  for (const [name, min] of Object.entries(p.app_limits || {})) {
+  if (!onPass && p.daily_limit_min > 0 && total >= p.daily_limit_min * 60) return { kind: "daily", msg: "⏰ זמן המסך להיום נגמר. נתראה מחר!" };
+  for (const [name, min] of Object.entries(onPass ? {} : p.app_limits || {})) {
     const d = name.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "");
     if (!matchesDomain(host, d)) continue;
     const used = Object.entries(sites).filter(([h]) => matchesDomain(h, d)).reduce((a, [, v]) => a + v, 0);
@@ -129,7 +131,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
 });
 
 chrome.storage.onChanged.addListener((c) => {
-  if (c.settings || c.lockUntil) gateAllTabs();
+  if (c.settings || c.lockUntil || c.passUntil) gateAllTabs();
 });
 
 async function count(n) {
@@ -178,7 +180,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return;
       }
       case "sync": try { await sync(); reply({ ok: true }); } catch (e) { reply({ error: e.message }); } return;
-      case "unpair": await chrome.storage.local.remove(["token", "version", "lockUntil"]); return reply({ ok: true });
+      case "unpair": await chrome.storage.local.remove(["token", "version", "lockUntil", "passUntil", "childName"]); return reply({ ok: true });
     }
   })();
   return true;

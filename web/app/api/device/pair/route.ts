@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { pairDevice } from "@/lib/server/family";
+import { pairDevice } from "@/lib/server/accounts";
 import { body, handle, json, preflight } from "@/lib/server/http";
 
 const PairSchema = z.object({
@@ -16,7 +16,7 @@ export async function POST(req: Request) {
     const parsed = PairSchema.safeParse(await body(req));
     if (!parsed.success) return json({ error: "הקוד לא תקין" }, 400);
     const res = await pairDevice(parsed.data.code, parsed.data.name, parsed.data.platform);
-    if (!res) return json({ error: "הקוד לא נמצא או שפג תוקפו. בקש קוד חדש בלוח ההורים." }, 404);
-    return json({ device_token: res.token });
+    if (!res) return json({ error: "הקוד לא נמצא או שפג תוקפו. בקשו קוד חדש מההורה." }, 404);
+    return json({ device_token: res.token, child_name: res.child_name, kind: res.kind });
   });
 }

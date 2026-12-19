@@ -2,13 +2,11 @@ package app.veila
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.Shader
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -16,910 +14,1275 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.view.inputmethod.EditorInfo
-import android.widget.EditText
+import android.view.WindowInsets
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import app.veila.SettingsEditor.Companion.minutesText
+import app.veila.Ui.Kind
+import app.veila.Ui.avatar
 import app.veila.Ui.body
 import app.veila.Ui.button
 import app.veila.Ui.card
 import app.veila.Ui.column
 import app.veila.Ui.dp
 import app.veila.Ui.input
+import app.veila.Ui.label
+import app.veila.Ui.pill
+import app.veila.Ui.pressable
+import app.veila.Ui.row
+import app.veila.Ui.space
 import app.veila.Ui.title
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
- * Veila's home and settings screen. Everything is configured with switches and
- * sliders and stays on the phone: no account, no AI, no internet needed.
+ * The whole app is one activity that swaps screens:
+ *  - not signed in: welcome, sign-up / sign-in, or "set up a child's device" with a code;
+ *  - a parent: children, their devices, quick actions (lock, more time), settings, profile;
+ *  - self mode: your own protection, where loosening it takes an hour;
+ *  - a child's device: locked. Only a parent signing in here can change anything.
  */
 class MainActivity : Activity() {
 
-    private lateinit var status: TextView
-    private lateinit var statusHelp: TextView
-    private lateinit var enableButton: View
-    private lateinit var counter: TextView
-    private var unlocked = false
+    private lateinit var frame: FrameLayout
+    private val stack = ArrayDeque<() -> Unit>()
+    private var me: JSONObject? = null
+    private var pendingCode: String? = null
+    private var pendingInvite: String? = null
+    private var email = ""
+    private var password = ""
+    /** A parent signed in on this child's device; kept in memory only. */
+    private var parentOnDevice: Account.Session? = null
+    private var parentName = ""
+    private var visible = false
+    private var nextContent: View? = null
+    private var tab = "kids"
+    private var authMode = "signup"
+    private var setupType = ""
+    private var presetChoice = "kids"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Ui.BG
-        window.navigationBarColor = Ui.BG
-        build()
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        frame = FrameLayout(this).apply { addView(AuroraView(this@MainActivity), FrameLayout.LayoutParams(-1, -1)) }
+        setContentView(frame)
+        readIntent(intent)
+        route()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readIntent(intent)
+        route()
+    }
+
+    private fun readIntent(i: Intent?) {
+        val data = i?.data ?: return
+        if (data.scheme != "veila") return
+        data.getQueryParameter("code")?.let { pendingCode = it }
+        data.getQueryParameter("invite")?.let { pendingInvite = it }
     }
 
     override fun onResume() {
         super.onResume()
-        refreshStatus()
-        // A managed phone fetches the parent's latest settings whenever the screen opens.
+        visible = true
         if (PolicyStore.isManaged(this)) {
-            val before = PolicyStore.prefs(this).getInt(PolicyStore.KEY_REMOTE_VERSION, 0)
-            Thread {
-                val ok = runCatching { RemoteSync.sync(this) }.isSuccess
-                runOnUiThread {
-                    if (isFinishing) return@runOnUiThread
-                    val after = PolicyStore.prefs(this).getInt(PolicyStore.KEY_REMOTE_VERSION, 0)
-                    if (!PolicyStore.isManaged(this) || (ok && after != before)) build()
-                }
-            }.start()
-        }
+            bg({ RemoteSync.sync(this) }, {
+                if (PolicyStore.isChildDevice(this) && parentOnDevice == null) refreshCurrent()
+                else if (!PolicyStore.isManaged(this)) route()
+            }) {}
+        } else if (stack.isNotEmpty()) refreshCurrent()
     }
 
     override fun onPause() {
         super.onPause()
-        unlocked = false
+        visible = false
     }
 
-    private fun build() {
-        val p = PolicyStore.load(this)
-        val root = column()
-        root.addView(header())
-
-        root.addView(statusCard())
-        root.addView(parentCard())
-        root.addView(presetCard(p))
-        root.addView(categoriesCard(p))
-        root.addView(timeCard(p))
-        root.addView(wordsCard())
-        root.addView(sitesCard())
-        root.addView(appsCard())
-        root.addView(sensitivityCard(p))
-        root.addView(blurCard())
-        root.addView(speedCard())
-        root.addView(modeCard(p))
-        root.addView(toolsCard())
-
-        setContentView(ScrollView(this).apply {
-            setBackgroundColor(Ui.BG)
-            addView(root)
-        })
-        refreshStatus()
-    }
-
-    private fun header() = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, dp(4), 0, dp(8))
-        addView(ImageView(this@MainActivity).apply {
-            setImageResource(R.drawable.veila_logo)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }, LinearLayout.LayoutParams(dp(52), dp(52)).apply { marginEnd = dp(12) })
-        addView(LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(title("Veila", 28f))
-            addView(body("מה שלא רצית לראות, פשוט לא מופיע.", size = 13f).apply { setPadding(0, 0, 0, 0) })
-        })
-    }
-
-    // ---------------------------------------------------------------- status
-
-    private fun statusCard() = card().apply {
-        status = title("", 18f)
-        statusHelp = body("")
-        addView(status)
-        addView(statusHelp)
-        enableButton = button("הפעל את Veila") {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
-        addView(enableButton)
-        addView(button("המתג אפור? פתח את פרטי האפליקציה", primary = false) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-        })
-        counter = body("")
-        addView(counter)
-    }
-
-    private fun refreshStatus() {
-        if (!::status.isInitialized) return
-        val on = VeilaAccessibilityService.running
-        status.text = if (on) "● Veila פעילה" else "○ Veila כבויה"
-        status.setTextColor(if (on) Ui.LIME else Ui.RED)
-        statusHelp.text = if (on) {
-            "המסך נבדק בזמן אמת. הכל קורה בתוך הטלפון, ושום דבר לא נשלח החוצה."
+    @Deprecated("Back navigation between screens")
+    override fun onBackPressed() {
+        if (stack.size > 1) {
+            stack.removeLast()
+            present(back = true, render = stack.last())
         } else {
-            "כדי ש-Veila תוכל לראות את המסך ולטשטש תוכן, צריך להפעיל אותה בהגדרות הנגישות:\n" +
-                "1. לחץ על הכפתור למטה ← אפליקציות מותקנות ← Veila ← הפעל.\n" +
-                "2. אם המתג אפור (\"הגדרה מוגבלת\"): פתח את פרטי האפליקציה ← ⋮ למעלה ← \"אפשר הגדרות מוגבלות\", וחזור לשלב 1."
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
         }
-        enableButton.visibility = if (on) View.GONE else View.VISIBLE
-        counter.text = "תכנים שהוסתרו עד עכשיו: ${PolicyStore.prefs(this).getInt(PolicyStore.KEY_BLOCKED_COUNT, 0)}" +
-            "\nזמן מסך היום: ${minutesText(UsageTracker.total(this, setOf(packageName, "com.android.systemui")) / 60)}"
     }
 
-    // ---------------------------------------------------------------- parent connection
+    // ================================================================ navigation
 
-    private fun parentCard() = card().apply {
-        val prefs = PolicyStore.prefs(this@MainActivity)
-        addView(title("👨‍👩‍👧 שליטת הורים מרחוק", 18f))
-        if (!PolicyStore.isManaged(this@MainActivity)) {
-            addView(body("ההורה פותח באתר של Veila (בטלפון או במחשב) את \"לוח ההורים\", לוחץ \"הוסף מכשיר\" ומקבל קוד. מקלידים את הקוד כאן, ומאותו רגע ההורה קובע מרחוק את כל ההגדרות, השעות והמגבלות, ורואה את זמן המסך."))
-            addView(button("חבר את המכשיר הזה להורה") { askPairCode() })
-            addView(body("נשלחים רק הגדרות וזמני שימוש. תמונות ותוכן המסך נבדקים בטלפון ולא נשלחים לשום מקום.", size = 12f))
-        } else {
-            val last = prefs.getLong(PolicyStore.KEY_LAST_SYNC, 0)
-            val ago = if (last == 0L) "עוד לא" else "לפני ${minutesText(((System.currentTimeMillis() - last) / 60_000).toInt())}"
-            addView(body("● המכשיר \"${prefs.getString(PolicyStore.KEY_DEVICE_NAME, "")}\" מנוהל על ידי ההורה. ההגדרות כאן לקריאה בלבד.", Ui.LIME))
-            addView(body("סנכרון אחרון: $ago. הגדרות חדשות מגיעות תוך כמה דקות.", size = 13f))
-            addView(button("סנכרן עכשיו", primary = false) {
-                Thread {
-                    val r = runCatching { RemoteSync.sync(this@MainActivity) }
-                    runOnUiThread {
-                        Toast.makeText(this@MainActivity, if (r.isSuccess) "עודכן" else "אין חיבור: ${r.exceptionOrNull()?.message}", Toast.LENGTH_SHORT).show()
-                        build()
-                    }
-                }.start()
-            })
-            addView(button("נתק מההורה", primary = false) {
-                pinCheck {
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("לנתק את המכשיר?")
-                        .setMessage("ההגדרות הנוכחיות יישארו, אבל ההורה לא יוכל לשנות אותן מרחוק.")
-                        .setPositiveButton("נתק") { _, _ -> RemoteSync.unpairLocally(this@MainActivity); build() }
-                        .setNegativeButton("ביטול", null)
-                        .show()
+    /** Decides where the app starts. */
+    private fun route() {
+        stack.clear()
+        when {
+            PolicyStore.isChildDevice(this) -> {
+                if (parentOnDevice != null && PolicyStore.parentUnlocked(this)) go(::parentOnThisDevice) else go(::childLock)
+                if (intent?.getBooleanExtra(EXTRA_PARENT_LOGIN, false) == true) {
+                    intent.removeExtra(EXTRA_PARENT_LOGIN)
+                    if (parentOnDevice == null) askParentLogin()
                 }
-            })
+            }
+            Account.signedIn(this) -> loadMe()
+            pendingCode != null -> { go(::welcome); go(::childCode) }
+            pendingInvite != null -> { authMode = "signup"; go(::welcome); go(::auth) }
+            else -> go(::welcome)
         }
     }
 
-    private fun askPairCode() {
-        val code = input("הקוד מלוח ההורים, למשל K7M2Q9TX").apply { isAllCaps = true }
-        val name = input("שם המכשיר, למשל: הטלפון של נועה").apply { setText(android.os.Build.MODEL) }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
-            addView(code)
-            addView(View(this@MainActivity), LinearLayout.LayoutParams(1, dp(8)))
-            addView(name)
+    private fun go(render: () -> Unit) {
+        stack.addLast(render)
+        present(back = false, render = render)
+    }
+
+    private fun replace(render: () -> Unit) {
+        stack.clear()
+        go(render)
+    }
+
+    private fun refreshCurrent() = stack.lastOrNull()?.let { present(back = null, render = it) }
+
+    /** Shows a screen with a soft slide-and-fade. [back] null = redraw in place. */
+    private fun present(back: Boolean?, render: () -> Unit) {
+        render()
+        val content = nextContent ?: return
+        nextContent = null
+        while (frame.childCount > 1) frame.removeViewAt(1)
+        frame.addView(content, FrameLayout.LayoutParams(-1, -1))
+        if (back != null) {
+            content.alpha = 0f
+            content.translationX = dp(if (back) -28 else 28).toFloat()
+            content.animate().alpha(1f).translationX(0f).setDuration(260).setInterpolator(DecelerateInterpolator(1.6f)).start()
         }
-        AlertDialog.Builder(this)
-            .setTitle("חיבור להורה")
+    }
+
+    /**
+     * A scrolling screen. [bottom] is pinned under it (tab bar, save bar). Pads for the
+     * status and navigation bars, since Android 15 draws apps edge to edge.
+     */
+    private fun screen(bottom: View? = null, build: LinearLayout.() -> Unit) {
+        val col = column(20).apply { build() }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+            addView(col)
+        }
+        val root = FrameLayout(this).apply {
+            addView(scroll, FrameLayout.LayoutParams(-1, -1))
+            if (bottom != null) addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+                setMargins(dp(14), 0, dp(14), 0)
+            })
+        }
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+            scroll.setPadding(0, bars.top, 0, bars.bottom + if (bottom != null) dp(92) else 0)
+            (bottom?.layoutParams as? FrameLayout.LayoutParams)?.let { it.bottomMargin = bars.bottom + dp(10); bottom.layoutParams = it }
+            insets
+        }
+        nextContent = root
+    }
+
+    private fun loading(text: String = "") = screen {
+        gravity = Gravity.CENTER
+        minimumHeight = resources.displayMetrics.heightPixels - dp(80)
+        addView(logo(84).also { pulse(it) })
+        if (text.isNotEmpty()) addView(body(text).apply { gravity = Gravity.CENTER; setPadding(0, dp(16), 0, 0) })
+    }
+
+    // ================================================================ async
+
+    private fun <T> bg(work: () -> T, done: (T) -> Unit) = bg(work, done) { e -> toast(e.message ?: "משהו השתבש") }
+
+    private fun <T> bg(work: () -> T, done: (T) -> Unit, failed: (Throwable) -> Unit) {
+        Thread {
+            val r = runCatching(work)
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                r.onSuccess(done).onFailure { e ->
+                    if (e is Account.ApiError && e.status == 401 && !Account.signedIn(this) && !PolicyStore.isChildDevice(this) && parentOnDevice == null) {
+                        toast("צריך להתחבר מחדש"); me = null; replace(::welcome)
+                    } else failed(e)
+                }
+            }
+        }.start()
+    }
+
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+
+    /** Runs [work] while [button] shows a busy state. */
+    private fun <T> busy(button: TextView, work: () -> T, done: (T) -> Unit) {
+        val text = button.text
+        button.isEnabled = false
+        button.text = "רגע…"
+        bg(work, { button.isEnabled = true; button.text = text; done(it) }) { e ->
+            button.isEnabled = true; button.text = text; toast(e.message ?: "משהו השתבש")
+        }
+    }
+
+    // ================================================================ welcome & auth
+
+    private fun welcome() = screen {
+        gravity = Gravity.CENTER_HORIZONTAL
+        addView(space(36))
+        val l = logo(96)
+        addView(l)
+        l.scaleX = 0.6f; l.scaleY = 0.6f; l.alpha = 0f
+        l.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(600).setInterpolator(android.view.animation.OvershootInterpolator(1.4f)).start()
+        addView(title("Veila", 40f).apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, 0) })
+        addView(body("מסך נקי. משפחה רגועה.", Ui.TEXT, 18f).apply { gravity = Gravity.CENTER })
+        addView(space(24))
+        listOf(
+            "🧠" to "AI שמסתיר תוכן לא ראוי בתמונות ובסרטונים, בתוך המכשיר",
+            "⏰" to "זמן מסך, שעות מנוחה ונעילה מרחוק",
+            "👨‍👩‍👧" to "כל המשפחה בחשבון אחד, גם הורה שני",
+        ).forEachIndexed { i, (icon, text) ->
+            val r = row().apply {
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                background = Ui.rounded(this@MainActivity, Ui.PANEL, 18, 1, Ui.LINE)
+                addView(TextView(this@MainActivity).apply { this.text = icon; textSize = 22f }, LinearLayout.LayoutParams(dp(42), -2))
+                addView(body(text, Ui.TEXT, 14f), LinearLayout.LayoutParams(0, -2, 1f))
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(5), 0, dp(5)) }
+            }
+            addView(r)
+            rise(r, 200L + i * 90)
+        }
+        addView(space(20))
+        addView(button("התחילו ניסיון חינם", Kind.PRIMARY) { authMode = "signup"; go(::auth) })
+        addView(button("יש לי חשבון", Kind.SECONDARY) { authMode = "login"; go(::auth) })
+        addView(body("30 ימים חינם · בלי כרטיס אשראי", size = 12f).apply { gravity = Gravity.CENTER })
+        addView(divider("או"))
+        addView(button("📱 הגדרת מכשיר ילד", Kind.GHOST) { go(::childCode) })
+        addView(body("יש לך קוד מההורה? כאן מחברים את המכשיר הזה.", size = 12f).apply { gravity = Gravity.CENTER })
+    }
+
+    private fun auth() = screen {
+        addView(backRow())
+        addView(title(if (authMode == "signup") "יוצרים חשבון" else "ברוכים השבים", 30f))
+        addView(body(if (authMode == "signup") "30 ימי ניסיון חינם. אחר כך תחליטו." else "התחברו עם האימייל והסיסמה שלכם."))
+        addView(space(10))
+        val name = input("השם שלך")
+        if (authMode == "signup") { addView(label("שם")); addView(name) }
+        addView(label("אימייל"))
+        val mail = input("name@example.com", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS).apply {
+            setText(email); textDirection = View.TEXT_DIRECTION_LTR
+        }
+        addView(mail)
+        addView(label("סיסמה"))
+        val pw = input(if (authMode == "signup") "לפחות 8 תווים" else "הסיסמה שלך", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD).apply {
+            textDirection = View.TEXT_DIRECTION_LTR
+        }
+        addView(pw)
+        addView(space(8))
+        lateinit var submit: TextView
+        submit = button(if (authMode == "signup") "צור חשבון" else "התחבר", Kind.PRIMARY) {
+            email = mail.text.toString().trim(); password = pw.text.toString()
+            if (!email.contains("@")) return@button toast("האימייל לא תקין")
+            if (authMode == "signup" && password.length < 8) return@button toast("סיסמה של 8 תווים לפחות")
+            if (authMode == "signup") {
+                busy(submit, { Account.signUp(this@MainActivity, email, password, name.text.toString().trim()) }) { signedIn ->
+                    if (signedIn) loadMe() else go(::checkEmail)
+                }
+            } else {
+                busy(submit, { Account.signIn(this@MainActivity, email, password) }) { loadMe() }
+            }
+        }
+        addView(submit)
+        addView(linkText(if (authMode == "signup") "כבר יש לי חשבון" else "אין לי חשבון, להרשמה") {
+            authMode = if (authMode == "signup") "login" else "signup"; email = mail.text.toString(); refreshCurrent()
+        })
+        if (authMode == "login") addView(linkText("שכחתי סיסמה") {
+            val m = mail.text.toString().trim()
+            if (!m.contains("@")) return@linkText toast("הקלידו קודם את האימייל")
+            bg({ Account.sendReset(m) }) { toast("שלחנו קישור לאיפוס הסיסמה ל-$m") }
+        })
+    }
+
+    private fun checkEmail() = screen {
+        gravity = Gravity.CENTER_HORIZONTAL
+        addView(backRow())
+        addView(space(24))
+        addView(TextView(this@MainActivity).apply { text = "✉️"; textSize = 64f; gravity = Gravity.CENTER })
+        addView(title("בדקו את המייל", 28f).apply { gravity = Gravity.CENTER })
+        addView(body("שלחנו קישור אישור ל-\n$email\nלוחצים עליו וחוזרים לכאן. לא הגיע? בדקו בספאם.").apply { gravity = Gravity.CENTER })
+        addView(space(16))
+        lateinit var next: TextView
+        next = button("אישרתי, המשך", Kind.PRIMARY) {
+            busy(next, { Account.signIn(this@MainActivity, email, password) }) { loadMe() }
+        }
+        addView(next)
+        addView(button("שלחו לי שוב", Kind.GHOST) { bg({ Account.resend(email) }) { toast("נשלח שוב ✔") } })
+    }
+
+    /** After sign-in: fetch the account and open the right home. */
+    private fun loadMe() {
+        replace { loading("טוען את החשבון…") }
+        bg({ Account.api(this, "GET", "/api/me") }, { m ->
+            me = m
+            val profile = m.optJSONObject("profile")
+            when {
+                m.optJSONObject("family") == null -> pendingInvite?.let(::joinFamily) ?: replace(::setup)
+                pendingInvite != null && profile?.optString("account_type") == "parent" -> joinFamily(pendingInvite!!)
+                profile?.optString("account_type") == "self" -> ensureSelfDevice()
+                else -> replace(::parentHome)
+            }
+        }) { e ->
+            if (e is Account.ApiError && e.status == 401) { Account.signOut(this); replace(::welcome) }
+            else replace { offline(e.message ?: "") }
+        }
+    }
+
+    private fun offline(msg: String) = screen {
+        gravity = Gravity.CENTER
+        minimumHeight = resources.displayMetrics.heightPixels - dp(80)
+        addView(TextView(this@MainActivity).apply { text = "📡"; textSize = 54f; gravity = Gravity.CENTER })
+        addView(title("משהו לא עבד", 24f).apply { gravity = Gravity.CENTER })
+        addView(body(msg.ifEmpty { "בדקו את האינטרנט ונסו שוב." }).apply { gravity = Gravity.CENTER })
+        addView(button("נסה שוב", Kind.PRIMARY) { loadMe() })
+        addView(button("התנתק", Kind.GHOST) { bg({ Account.signOut(this@MainActivity) }) { replace(::welcome) } })
+    }
+
+    private fun setup() = screen {
+        addView(space(20))
+        addView(title("בואו נכיר 👋", 30f))
+        addView(body("עוד שני פרטים וסיימנו."))
+        addView(label("איך לקרוא לך?"))
+        val name = input("השם שלך")
+        addView(name)
+        addView(label("למי Veila?"))
+        val cards = mutableListOf<LinearLayout>()
+        fun choice(type: String, icon: String, head: String, text: String) = card(16).apply {
+            addView(row().apply {
+                addView(TextView(this@MainActivity).apply { this.text = icon; textSize = 30f }, LinearLayout.LayoutParams(dp(52), -2))
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(title(head, 17f))
+                    addView(body(text, size = 13f))
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            })
+            tag = type
+            pressable()
+            setOnClickListener { setupType = type; cards.forEach { c -> select(c, c.tag == type) } }
+        }
+        listOf(
+            choice("parent", "👨‍👩‍👧", "להגנה על הילדים", "מנהלים מהטלפון הזה את הטלפונים והמחשבים של הילדים."),
+            choice("self", "🧘", "לעצמי", "מסך נקי בטלפון הזה. הקלות בהגנה נכנסות לתוקף רק אחרי שעה."),
+        ).forEach { cards += it; addView(it) }
+        cards.firstOrNull { it.tag == setupType }?.let { select(it, true) }
+        addView(space(10))
+        lateinit var next: TextView
+        next = button("המשך", Kind.PRIMARY) {
+            if (setupType.isEmpty()) return@button toast("בחרו למי Veila")
+            val body = JSONObject().put("name", name.text.toString().trim()).put("account_type", setupType)
+            busy(next, { Account.api(this@MainActivity, "POST", "/api/me", body) }) { m ->
+                me = m
+                if (setupType == "self") ensureSelfDevice() else replace(::parentHome)
+            }
+        }
+        addView(next)
+        addView(linkText("התנתק") { bg({ Account.signOut(this@MainActivity) }) { replace(::welcome) } })
+    }
+
+    private fun select(c: View, on: Boolean) {
+        c.background = Ui.rounded(this, if (on) Color.argb(30, 198, 244, 50) else Ui.PANEL, 22, if (on) 2 else 1, if (on) Ui.LIME else Ui.LINE)
+    }
+
+    // ================================================================ child device: connect
+
+    private fun childCode() = screen {
+        addView(backRow())
+        addView(title("הגדרת מכשיר ילד", 28f))
+        addView(body("ההורה מוסיף אתכם בחשבון שלו ומקבל קוד של 8 תווים. מקלידים אותו כאן."))
+        addView(space(10))
+        val code = input("K7M2-Q9TX", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS).apply {
+            textSize = 28f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            letterSpacing = 0.12f
+            textDirection = View.TEXT_DIRECTION_LTR
+            pendingCode?.let { setText(it.uppercase()) }
+        }
+        addView(code)
+        addView(label("שם המכשיר"))
+        val name = input("למשל: הטלפון של נועה").apply { setText(android.os.Build.MODEL) }
+        addView(name)
+        addView(space(8))
+        lateinit var next: TextView
+        next = button("חבר את המכשיר", Kind.PRIMARY) {
+            val c = code.text.toString().uppercase().filter { it.isLetterOrDigit() }
+            if (c.length < 6) return@button toast("הקוד קצר מדי")
+            busy(next, { RemoteSync.pair(this@MainActivity, c, name.text.toString().trim().ifEmpty { android.os.Build.MODEL }) }) {
+                pendingCode = null
+                if (PolicyStore.isChildDevice(this@MainActivity)) Account.signOut(this@MainActivity)
+                replace(::enableService)
+            }
+        }
+        addView(next)
+        addView(card(16).apply {
+            addView(title("🔒 מה קורה אחרי החיבור?", 15f))
+            addView(body("ההורה קובע את ההגדרות ואת זמני המסך מהטלפון שלו. האפליקציה במכשיר הזה ננעלת, ורק הורה שמתחבר עם החשבון שלו יכול לשנות משהו. תמונות ותוכן המסך לא נשלחים לשום מקום.", size = 13f))
+        })
+    }
+
+    /** The one step a device needs: switching Veila on in Accessibility. */
+    private fun enableService() = screen {
+        gravity = Gravity.CENTER_HORIZONTAL
+        addView(space(24))
+        val on = VeilaAccessibilityService.running
+        addView(TextView(this@MainActivity).apply { text = if (on) "✅" else "🛡"; textSize = 60f; gravity = Gravity.CENTER })
+        addView(title(if (on) "הכל מוכן!" else "שלב אחרון: הפעלת Veila", 26f).apply { gravity = Gravity.CENTER })
+        if (!on) {
+            addView(body("כדי ש-Veila תוכל להסתיר תוכן ולנהל זמן מסך, מפעילים אותה פעם אחת בהגדרות הנגישות.").apply { gravity = Gravity.CENTER })
+            addView(card(16).apply {
+                addView(body("1. לוחצים \"פתח הגדרות נגישות\".\n2. \"אפליקציות מותקנות\" ← Veila ← מפעילים.\n3. אם המתג אפור: חוזרים, לוחצים \"המתג אפור?\" ← ⋮ למעלה ← \"אפשר הגדרות מוגבלות\", ומנסים שוב.", Ui.TEXT, 14f))
+            })
+            addView(button("פתח הגדרות נגישות", Kind.PRIMARY) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+            addView(button("המתג אפור?", Kind.GHOST) {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            })
+        } else {
+            addView(body(if (PolicyStore.isChildDevice(this@MainActivity)) "המכשיר מחובר להורה ומוגן." else "Veila פעילה במכשיר הזה.").apply { gravity = Gravity.CENTER })
+        }
+        addView(button(if (on) "המשך" else "אעשה את זה אחר כך", if (on) Kind.PRIMARY else Kind.SECONDARY) {
+            when {
+                PolicyStore.isChildDevice(this@MainActivity) -> replace(::childLock)
+                stack.size > 1 -> onBackPressed()
+                else -> loadMe()
+            }
+        })
+    }
+
+    // ================================================================ child device: locked app
+
+    private fun childLock() = screen {
+        gravity = Gravity.CENTER_HORIZONTAL
+        val prefs = PolicyStore.prefs(this@MainActivity)
+        val p = PolicyStore.load(this@MainActivity)
+        val name = prefs.getString(PolicyStore.KEY_CHILD_NAME, "").orEmpty()
+        addView(space(24))
+        addView(logo(78))
+        addView(title(if (name.isNotEmpty()) "היי $name 👋" else "המכשיר מוגן", 28f).apply { gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0) })
+        addView(body("המכשיר הזה מוגן על ידי Veila ומנוהל על ידי ההורים.").apply { gravity = Gravity.CENTER })
+        addView(space(10))
+
+        if (!VeilaAccessibilityService.running) {
+            addView(card(16).apply {
+                addView(title("⚠ Veila כבויה", 17f, Ui.AMBER))
+                addView(body("צריך להפעיל אותה בהגדרות הנגישות כדי שהמכשיר יעבוד כרגיל.", size = 13f))
+                addView(button("הפעל עכשיו", Kind.PRIMARY) { go(::enableService) })
+            })
+        }
+
+        val used = UsageTracker.total(this@MainActivity, setOf(packageName, "com.android.systemui")) / 60
+        val limit = p.dailyLimitMin
+        addView(card(18).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(ring(if (limit > 0) used.toFloat() / limit else 0f, minutesText(used), if (limit > 0) "מתוך ${minutesText(limit)}" else "זמן מסך היום"))
+            val now = System.currentTimeMillis()
+            val lock = prefs.getLong(PolicyStore.KEY_LOCK_UNTIL, 0)
+            val pass = prefs.getLong(PolicyStore.KEY_PASS_UNTIL, 0)
+            when {
+                lock > now -> addView(pill("🔒 נעול עד ${clock(lock)}", Ui.AMBER))
+                pass > now -> addView(pill("⏱ זמן נוסף עד ${clock(pass)}"))
+                limit > 0 && used < limit -> addView(pill("נשארו ${minutesText(limit - used)} להיום"))
+                limit > 0 -> addView(pill("הזמן להיום נגמר", Ui.AMBER))
+            }
+            if (p.bedtime.enabled) addView(body("🌙 זמן מנוחה ${Bedtime.fmt(p.bedtime.start)}–${Bedtime.fmt(p.bedtime.end)}", size = 13f).apply { gravity = Gravity.CENTER })
+        })
+        addView(space(8))
+        addView(button("כניסת הורה", Kind.SECONDARY) { askParentLogin() })
+        addView(body("רק הורה יכול לשנות הגדרות, לתת עוד זמן או לנתק את המכשיר.", size = 12f).apply { gravity = Gravity.CENTER })
+    }
+
+    private fun askParentLogin() {
+        val box = column(20).apply {
+            setPadding(dp(22), dp(10), dp(22), 0)
+            addView(body("התחברו עם חשבון ההורה שמנהל את המכשיר.", size = 13f))
+        }
+        val mail = input("אימייל", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS).apply { textDirection = View.TEXT_DIRECTION_LTR }
+        val pw = input("סיסמה", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD).apply { textDirection = View.TEXT_DIRECTION_LTR }
+        box.addView(mail); box.addView(pw)
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("כניסת הורה")
             .setView(box)
-            .setPositiveButton("חבר") { _, _ ->
-                val c = code.text.toString().replace("-", "").replace(" ", "")
-                val n = name.text.toString().trim().ifEmpty { android.os.Build.MODEL }
-                Toast.makeText(this, "מתחבר…", Toast.LENGTH_SHORT).show()
-                Thread {
-                    val r = runCatching { RemoteSync.pair(this, c, n) }
-                    runOnUiThread {
-                        Toast.makeText(this, if (r.isSuccess) "מחובר! ההורה מנהל עכשיו את המכשיר" else "לא הצליח: ${r.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
-                        build()
-                    }
-                }.start()
+            .setPositiveButton("התחבר") { _, _ ->
+                replace { loading("בודק…") }
+                bg({
+                    val s = Account.signInTransient(mail.text.toString(), pw.text.toString())
+                    s to RemoteSync.parentCheck(this, s)
+                }, { (s, check) ->
+                    parentOnDevice = s
+                    parentName = check.optString("parent_name")
+                    PolicyStore.prefs(this).edit()
+                        .putLong(PolicyStore.KEY_PARENT_UNLOCK_UNTIL, System.currentTimeMillis() + PARENT_UNLOCK_MS)
+                        .putString(PolicyStore.KEY_CHILD_ID, check.optString("child_id"))
+                        .apply()
+                    replace(::parentOnThisDevice)
+                }) { e -> toast(e.message ?: "לא הצליח"); replace(::childLock) }
             }
             .setNegativeButton("ביטול", null)
             .show()
     }
 
-    // ---------------------------------------------------------------- screen time
+    /** A parent signed in on the child's device: quick time controls, settings, disconnect. */
+    private fun parentOnThisDevice() {
+        val s = parentOnDevice ?: return childLock()
+        val prefs = PolicyStore.prefs(this)
+        val childId = prefs.getString(PolicyStore.KEY_CHILD_ID, "").orEmpty()
+        val childName = prefs.getString(PolicyStore.KEY_CHILD_NAME, "").orEmpty().ifEmpty { "הילד" }
+        fun act(body: JSONObject, done: String) = bg({
+            Account.apiAs(s, "PUT", "/api/children/$childId", body)
+            RemoteSync.sync(this)
+        }) { toast(done); refreshCurrent() }
 
-    private fun timeCard(p: Policy) = card().apply {
-        addView(title("⏰ זמן מסך ושעות", 18f))
-        addView(body("שיחות טלפון, מסך הבית ואפליקציות ש\"תמיד מותרות\" עובדים תמיד."))
-
-        // Bedtime
-        val bt = p.bedtime
-        addView(android.widget.Switch(this@MainActivity).apply {
-            text = "🌙 זמן מנוחה (המכשיר נעול בשעות האלה)"
-            setTextColor(Ui.TEXT)
-            textSize = 15f
-            isChecked = bt.enabled
-            setPadding(0, dp(10), 0, dp(4))
-            setOnCheckedChangeListener { _, on ->
-                guarded { PolicyStore.update(this@MainActivity) { it.copy(bedtime = it.bedtime.copy(enabled = on)) } }
-            }
-        })
-        val times = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-        fun timeButton(label: String, minutes: Int, set: (Bedtime, Int) -> Bedtime) =
-            button("$label ${Bedtime.fmt(minutes)}", primary = false) {
-                guarded {
-                    android.app.TimePickerDialog(this@MainActivity, { _, h, m ->
-                        PolicyStore.update(this@MainActivity) { it.copy(bedtime = set(it.bedtime, h * 60 + m)) }
-                        build()
-                    }, minutes / 60, minutes % 60, true).show()
-                }
-            }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } }
-        times.addView(timeButton("מ-", bt.start) { b, v -> b.copy(start = v) })
-        times.addView(timeButton("עד", bt.end) { b, v -> b.copy(end = v) })
-        addView(times)
-        val dayNames = listOf("א", "ב", "ג", "ד", "ה", "ו", "ש")
-        val days = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-        dayNames.forEachIndexed { i, n ->
-            val day = i + 1
-            val on = day in bt.days
-            days.addView(TextView(this@MainActivity).apply {
-                text = n
-                gravity = Gravity.CENTER
-                textSize = 14f
-                setTextColor(if (on) Color.rgb(11, 15, 5) else Ui.MUTED)
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(if (on) Ui.LIME else Color.rgb(24, 28, 31))
-                }
-                setOnClickListener {
-                    guarded {
-                        PolicyStore.update(this@MainActivity) {
-                            val d = if (day in it.bedtime.days) it.bedtime.days - day else it.bedtime.days + day
-                            it.copy(bedtime = it.bedtime.copy(days = d))
-                        }
-                        build()
-                    }
-                }
-            }, LinearLayout.LayoutParams(0, dp(38), 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) })
-        }
-        addView(days)
-        addView(body("הימים שבהם זמן המנוחה מתחיל (למשל ש׳ 22:00 עד 07:00 כולל גם את בוקר יום א׳).", size = 12f))
-
-        // Daily limit
-        addView(body("מגבלה יומית לכל המכשיר", Ui.TEXT).apply { setPadding(0, dp(14), 0, dp(2)) })
-        val limits = listOf(0, 30, 60, 90, 120, 180, 240)
-        addView(segmented(limits.map { it to if (it == 0) "ללא" else shortMinutes(it) },
-            p.dailyLimitMin.takeIf { it in limits } ?: 0, stretch = true) { chosen ->
-            guarded { PolicyStore.update(this@MainActivity) { it.copy(dailyLimitMin = chosen) } }
-        })
-
-        // Per-app limits
-        addView(body("מגבלה לאפליקציה", Ui.TEXT).apply { setPadding(0, dp(14), 0, dp(2)) })
-        val appLimitsBox = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
-        fun refreshLimits() {
-            appLimitsBox.removeAllViews()
-            val cur = PolicyStore.load(this@MainActivity).appLimits
-            if (cur.isEmpty()) appLimitsBox.addView(body("אין מגבלות לאפליקציות.", size = 13f))
-            cur.forEach { (app, min) ->
-                appLimitsBox.addView(itemRow("$app · ${minutesText(min)} ביום") {
-                    guarded {
-                        PolicyStore.update(this@MainActivity) { it.copy(appLimits = it.appLimits - app) }
-                        refreshLimits()
+        screen {
+            addView(pill("🔓 מצב הורה פעיל ל-10 דקות"))
+            addView(title("שלום${if (parentName.isNotEmpty()) " $parentName" else ""}", 28f))
+            addView(body("המכשיר של $childName"))
+            val now = System.currentTimeMillis()
+            val lock = prefs.getLong(PolicyStore.KEY_LOCK_UNTIL, 0)
+            val pass = prefs.getLong(PolicyStore.KEY_PASS_UNTIL, 0)
+            addView(card().apply {
+                addView(title("עוד זמן", 18f))
+                addView(body(if (pass > now) "יש זמן נוסף עד ${clock(pass)}. הגבלות הזמן מושהות עד אז." else "משהה את זמן המנוחה והמגבלות היומיות לזמן שתבחרו.", size = 13f))
+                addView(row().apply {
+                    listOf(15, 30, 60).forEach { m ->
+                        addView(button("+$m דק׳", Kind.PRIMARY) { act(JSONObject().put("pass_minutes", m), "ניתנו עוד $m דקות") }
+                            .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
                     }
                 })
-            }
-        }
-        refreshLimits()
-        addView(button("➕ הוסף מגבלה לאפליקציה", primary = false) {
-            guarded {
-                pickOneApp { app ->
-                    val options = listOf(15, 30, 45, 60, 90, 120, 180)
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("כמה זמן ביום ל-$app?")
-                        .setItems(options.map(::minutesText).toTypedArray()) { _, i ->
-                            PolicyStore.update(this@MainActivity) { it.copy(appLimits = it.appLimits + (app to options[i])) }
-                            refreshLimits()
-                        }
-                        .show()
-                }
-            }
-        })
-        addView(appLimitsBox)
-
-        // Always allowed
-        addView(body("תמיד מותרות (גם בזמן מנוחה ואחרי שנגמר הזמן)", Ui.TEXT).apply { setPadding(0, dp(14), 0, dp(2)) })
-        val allowed = itemsView(
-            emptyText = "רק שיחות ומסך הבית.",
-            get = { it.alwaysAllowedApps },
-            set = { pol, list -> pol.copy(alwaysAllowedApps = list) },
-        )
-        addView(button("➕ הוסף אפליקציה מותרת", primary = false) {
-            guarded {
-                pickOneApp { app ->
-                    PolicyStore.update(this@MainActivity) {
-                        if (it.alwaysAllowedApps.any { a -> a.equals(app, true) }) it
-                        else it.copy(alwaysAllowedApps = it.alwaysAllowedApps + app)
+                if (pass > now) addView(button("סיים את הזמן הנוסף", Kind.GHOST) { act(JSONObject().put("pass_minutes", 0), "הזמן הנוסף בוטל") })
+            })
+            addView(card().apply {
+                addView(title("נעילה", 18f))
+                if (lock > now) {
+                    addView(body("נעול עד ${clock(lock)}", Ui.AMBER))
+                    addView(button("🔓 שחרר נעילה", Kind.SECONDARY) { act(JSONObject().put("lock_minutes", 0), "הנעילה שוחררה") })
+                } else addView(row().apply {
+                    listOf(30 to "חצי שעה", 60 to "שעה", 720 to "עד הבוקר").forEach { (m, t) ->
+                        addView(button(t, Kind.SECONDARY) { act(JSONObject().put("lock_minutes", m), "המכשיר ננעל") }
+                            .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
                     }
-                    allowed.second()
-                }
-            }
-        })
-        addView(allowed.first)
-
-        // Today's usage
-        val usage = UsageTracker.snapshot(this@MainActivity)
-            .filterKeys { it != packageName && it != "com.android.systemui" }
-            .entries.sortedByDescending { it.value }.take(5)
-        if (usage.isNotEmpty()) {
-            addView(body("השימוש היום", Ui.TEXT).apply { setPadding(0, dp(14), 0, dp(2)) })
-            usage.forEach { (pkg, secs) -> addView(body("${appName(pkg)}: ${minutesText(secs / 60)}", size = 13f)) }
+                })
+            })
+            addView(button("⚙ עריכת ההגדרות של $childName", Kind.SECONDARY) { go { editorScreen(childId, childName, s) } })
+            addView(button("בדיקת מערכת", Kind.GHOST) { startActivity(Intent(this@MainActivity, TestActivity::class.java)) })
+            addView(button("הגדרות נגישות", Kind.GHOST) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+            addView(button("נתק את המכשיר מההורים", Kind.DANGER) {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("לנתק את המכשיר?")
+                    .setMessage("המכשיר יפסיק לקבל הגדרות ממך, והאפליקציה תיפתח. אפשר לחבר שוב עם קוד חדש.")
+                    .setPositiveButton("נתק") { _, _ ->
+                        val id = prefs.getString(PolicyStore.KEY_DEVICE_TOKEN, "").orEmpty().substringBefore('.')
+                        bg({ runCatching { Account.apiAs(s, "DELETE", "/api/devices/$id") } }) {
+                            RemoteSync.unpairLocally(this@MainActivity)
+                            parentOnDevice = null
+                            replace(::welcome)
+                        }
+                    }
+                    .setNegativeButton("ביטול", null)
+                    .show()
+            })
+            addView(button("סיום", Kind.PRIMARY) { endParentMode() })
         }
     }
 
-    private fun appName(pkg: String) = runCatching {
-        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
-    }.getOrDefault(pkg)
+    private fun endParentMode() {
+        parentOnDevice = null
+        PolicyStore.prefs(this).edit().remove(PolicyStore.KEY_PARENT_UNLOCK_UNTIL).apply()
+        replace(::childLock)
+    }
+
+    // ================================================================ parent home
+
+    private fun parentHome() {
+        val m = me ?: return loading()
+        val bar = tabBar(listOf("kids" to "🧒  ילדים", "activity" to "🕘  פעילות", "profile" to "👤  פרופיל"))
+        screen(bottom = bar) {
+            val name = m.optJSONObject("profile")?.optString("name").orEmpty()
+            addView(space(6))
+            when (tab) {
+                "kids" -> {
+                    addView(pill(m.optJSONObject("family")?.optString("name")?.ifEmpty { null } ?: "המשפחה שלי"))
+                    addView(title("שלום${if (name.isNotEmpty()) ", $name" else ""} 👋", 28f))
+                    addView(space(6))
+                    val kids = m.optJSONArray("children") ?: JSONArray()
+                    for (i in 0 until kids.length()) addView(childCard(kids.getJSONObject(i)).also { rise(it, i * 70L) })
+                    addView(addChildCard())
+                    if (kids.length() == 0) addView(card().apply {
+                        addView(title("איך מתחילים?", 17f))
+                        addView(body("1. מוסיפים ילד ובוחרים רמת הגנה.\n2. מקבלים קוד, או שולחים לילד קישור.\n3. בטלפון של הילד מתקינים את Veila, לוחצים \"הגדרת מכשיר ילד\" ומקלידים את הקוד.", size = 14f))
+                    })
+                }
+                "activity" -> activityTab(m)
+                else -> profileTab(m)
+            }
+        }
+        // Keep it fresh while it is open.
+        frame.postDelayed({
+            if (visible && stack.size == 1 && me === m) bg({ Account.api(this, "GET", "/api/me") }, { me = it; if (stack.size == 1) refreshCurrent() }) {}
+        }, 30_000)
+    }
+
+    private fun tabBar(tabs: List<Pair<String, String>>) = row(Gravity.CENTER).apply {
+        background = Ui.rounded(this@MainActivity, Color.argb(238, 12, 15, 18), 26, 1, Ui.LINE)
+        elevation = dp(10).toFloat()
+        tabs.forEach { (id, text) ->
+            val on = tab == id
+            addView(TextView(this@MainActivity).apply {
+                this.text = text
+                gravity = Gravity.CENTER
+                textSize = 14f
+                maxLines = 1
+                typeface = if (on) Ui.BOLD else Ui.MEDIUM
+                setTextColor(if (on) Ui.INK else Ui.MUTED)
+                background = if (on) Ui.rounded(this@MainActivity, Ui.LIME, 22) else null
+                setPadding(0, dp(12), 0, dp(12))
+                setOnClickListener { if (!on) { tab = id; refreshCurrent() } }
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+        }
+    }
+
+    private fun childCard(c: JSONObject) = card(18).apply {
+        val devices = c.optJSONArray("devices") ?: JSONArray()
+        val now = System.currentTimeMillis()
+        val online = (0 until devices.length()).count { now - devices.getJSONObject(it).optLong("last_seen") < 8 * 60_000 }
+        addView(row().apply {
+            addView(avatar(c.optString("name"), Ui.parseColor(c.optString("color"))))
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), 0, dp(12), 0)
+                addView(title(c.optString("name"), 19f))
+                addView(body(
+                    when {
+                        devices.length() == 0 -> "עוד לא חובר מכשיר"
+                        online > 0 -> "● $online מחוברים עכשיו"
+                        else -> "${devices.length()} מכשירים"
+                    },
+                    if (online > 0) Ui.LIME else Ui.MUTED, 13f,
+                ))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(TextView(this@MainActivity).apply { text = "‹"; textSize = 26f; setTextColor(Ui.MUTED) })
+        })
+        addView(row().apply {
+            setPadding(0, dp(10), 0, 0)
+            addView(stat(minutesText(usageOf(c)), "היום"), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+            addView(stat(blockedOf(c).toString(), "הוסתרו"), LinearLayout.LayoutParams(0, -2, 1f))
+        })
+        val lock = c.optLong("lock_until"); val pass = c.optLong("pass_until")
+        if (lock > now) addView(pill("🔒 נעול עד ${clock(lock)}", Ui.AMBER))
+        else if (pass > now) addView(pill("⏱ זמן נוסף עד ${clock(pass)}"))
+        pressable()
+        setOnClickListener { val id = c.optString("id"); go { childScreen(id) } }
+    }
+
+    private fun addChildCard() = card(18).apply {
+        gravity = Gravity.CENTER
+        background = Ui.rounded(this@MainActivity, Color.TRANSPARENT, 22, 1, Color.argb(70, 198, 244, 50))
+        addView(TextView(this@MainActivity).apply {
+            text = "＋"; textSize = 26f; gravity = Gravity.CENTER; setTextColor(Ui.LIME)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.argb(36, 198, 244, 50)) }
+        }, LinearLayout.LayoutParams(dp(52), dp(52)))
+        addView(title("הוסף ילד", 17f).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) })
+        addView(body("ומקבלים קוד לחיבור המכשיר שלו", size = 13f).apply { gravity = Gravity.CENTER })
+        pressable()
+        setOnClickListener { go(::addChild) }
+    }
+
+    private fun stat(value: String, labelText: String) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setPadding(dp(8), dp(10), dp(8), dp(10))
+        background = Ui.rounded(this@MainActivity, Color.argb(70, 0, 0, 0), 16)
+        addView(title(value, 18f).apply { gravity = Gravity.CENTER; maxLines = 1 })
+        addView(body(labelText, size = 12f).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, 0) })
+    }
+
+    private fun usageOf(c: JSONObject): Int {
+        val d = c.optJSONArray("devices") ?: return 0
+        return (0 until d.length()).sumOf { i ->
+            val u = d.getJSONObject(i).optJSONObject("report")?.optJSONObject("usage_min") ?: return@sumOf 0
+            u.keys().asSequence().sumOf { u.optInt(it) }
+        }
+    }
+
+    private fun blockedOf(c: JSONObject): Int {
+        val d = c.optJSONArray("devices") ?: return 0
+        return (0 until d.length()).sumOf { d.getJSONObject(it).optJSONObject("report")?.optInt("blocked_count") ?: 0 }
+    }
+
+    private fun childJson(id: String): JSONObject? {
+        val kids = me?.optJSONArray("children") ?: return null
+        return (0 until kids.length()).map { kids.getJSONObject(it) }.firstOrNull { it.optString("id") == id }
+    }
+
+    private fun replaceChild(c: JSONObject) {
+        val kids = me?.optJSONArray("children") ?: return
+        for (i in 0 until kids.length()) if (kids.getJSONObject(i).optString("id") == c.optString("id")) kids.put(i, c)
+    }
+
+    private fun addChild() = screen {
+        addView(backRow())
+        addView(title("ילד חדש", 28f))
+        addView(label("שם"))
+        val name = input("למשל: נועה")
+        addView(name)
+        addView(label("רמת הגנה התחלתית"))
+        val cards = mutableListOf<LinearLayout>()
+        listOf(
+            Triple("kids", "🧒 ילדים", "הכל חסום · מנוחה 20:30–07:00 · שעתיים ביום"),
+            Triple("teens", "🧑 נוער", "תוכן מיני וסמים חסומים · אלימות מטושטשת · מנוחה מ-23:00"),
+            Triple("basic", "🙂 בסיסי", "רק עירום, הימורים ופגיעה עצמית"),
+        ).forEach { (id, head, text) ->
+            val c = card(14).apply {
+                tag = id
+                addView(title(head, 16f)); addView(body(text, size = 13f))
+                pressable()
+                setOnClickListener { presetChoice = id; cards.forEach { x -> select(x, x.tag == id) } }
+            }
+            cards += c; addView(c)
+        }
+        cards.forEach { select(it, it.tag == presetChoice) }
+        addView(body("אפשר לשנות כל פרט אחר כך.", size = 12f))
+        lateinit var next: TextView
+        next = button("המשך לחיבור מכשיר", Kind.PRIMARY) {
+            val n = name.text.toString().trim()
+            if (n.isEmpty()) return@button toast("מה השם?")
+            busy(next, { Account.api(this@MainActivity, "POST", "/api/children", JSONObject().put("name", n).put("preset", presetChoice)) }) { r ->
+                val c = r.getJSONObject("child")
+                me?.optJSONArray("children")?.put(c)
+                stack.removeLast()
+                val id = c.optString("id")
+                stack.addLast { childScreen(id) }
+                go { connectDevice(id, n) }
+            }
+        }
+        addView(next)
+    }
+
+    private fun connectDevice(childId: String, name: String) = screen {
+        addView(backRow())
+        addView(title("חיבור מכשיר של $name", 26f))
+        addView(body("במכשיר של $name: מתקינים את Veila, לוחצים \"הגדרת מכשיר ילד\" ומקלידים את הקוד."))
+        val holder = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+        holder.addView(ProgressBar(this@MainActivity).apply { indeterminateTintList = android.content.res.ColorStateList.valueOf(Ui.LIME) })
+        addView(holder)
+        bg({ Account.api(this@MainActivity, "POST", "/api/children/$childId/code") }) { r ->
+            holder.removeAllViews()
+            val code = r.optString("code")
+            val link = r.optString("link")
+            holder.addView(TextView(this@MainActivity).apply {
+                text = "${code.take(4)}-${code.drop(4)}"
+                textSize = 38f
+                typeface = Typeface.MONOSPACE
+                letterSpacing = 0.1f
+                setTextColor(Ui.LIME)
+                gravity = Gravity.CENTER
+                textDirection = View.TEXT_DIRECTION_LTR
+                setPadding(0, dp(18), 0, dp(18))
+                background = Ui.rounded(this@MainActivity, Color.argb(90, 0, 0, 0), 20, 1, Color.argb(90, 198, 244, 50))
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(14), 0, dp(4)) }
+                setOnClickListener { copy(code); toast("הקוד הועתק") }
+            })
+            holder.addView(body("הקוד בתוקף 24 שעות ולשימוש אחד.", size = 12f).apply { gravity = Gravity.CENTER })
+            holder.addView(button("📤 שלח קישור התקנה", Kind.PRIMARY) {
+                val text = "היי $name! כדי לחבר את המכשיר ל-Veila: פותחים את הקישור $link ומתקינים את האפליקציה. אחר כך לוחצים \"הגדרת מכשיר ילד\" ומקלידים את הקוד $code"
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, "התקנת Veila").putExtra(Intent.EXTRA_TEXT, text), "שליחה במייל או בהודעה"))
+            })
+            holder.addView(button("העתק קוד", Kind.SECONDARY) { copy(code); toast("הקוד הועתק") })
+            holder.addView(card(16).apply {
+                addView(title("💻 מחשב?", 15f))
+                addView(body("מתקינים את התוסף של Veila ל-Chrome/Edge מהאתר, לוחצים על הסמל ומקלידים את אותו קוד.", size = 13f))
+            })
+        }
+        addView(button("סיום", Kind.GHOST) {
+            bg({ Account.api(this@MainActivity, "GET", "/api/me") }, { me = it; onBackPressed() }) { onBackPressed() }
+        })
+    }
+
+    private fun copy(text: String) = getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Veila", text))
+
+    private fun childScreen(id: String) {
+        val c = childJson(id) ?: return parentHome()
+        val now = System.currentTimeMillis()
+        val name = c.optString("name")
+        val settings = Draft.fromJson(c.optJSONObject("settings") ?: JSONObject())
+        val limit = settings.policy.dailyLimitMin
+        val used = usageOf(c)
+        fun act(body: JSONObject, done: String) = bg({ Account.api(this, "PUT", "/api/children/$id", body) }) { r ->
+            replaceChild(r.getJSONObject("child")); toast(done); refreshCurrent()
+        }
+        screen {
+            addView(backRow())
+            addView(card(18).apply {
+                addView(row().apply {
+                    addView(avatar(name, Ui.parseColor(c.optString("color")), 58))
+                    addView(LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(14), 0, dp(10), 0)
+                        addView(title(name, 24f))
+                        addView(body("${blockedOf(c)} תכנים הוסתרו", size = 13f))
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(ring(if (limit > 0) used.toFloat() / limit else 0f, minutesText(used), if (limit > 0) "מתוך ${minutesText(limit)}" else "היום", 96))
+                })
+            })
+            val lock = c.optLong("lock_until"); val pass = c.optLong("pass_until")
+            addView(card().apply {
+                addView(title(when {
+                    lock > now -> "🔒 נעול עד ${clock(lock)}"
+                    pass > now -> "⏱ זמן נוסף עד ${clock(pass)}"
+                    else -> "פעולות מהירות"
+                }, 18f))
+                addView(body("משפיע על כל המכשירים של $name תוך כ-3 דקות. שיחות זמינות תמיד.", size = 12f))
+                addView(row().apply {
+                    listOf(15, 30, 60).forEach { m ->
+                        addView(button("+$m דק׳", Kind.PRIMARY) { act(JSONObject().put("pass_minutes", m), "ניתנו עוד $m דקות ל$name") }
+                            .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
+                    }
+                })
+                if (lock > now) addView(button("🔓 שחרר נעילה", Kind.SECONDARY) { act(JSONObject().put("lock_minutes", 0), "הנעילה שוחררה") })
+                else addView(button("🔒 נעל עכשיו…", Kind.SECONDARY) {
+                    val opts = listOf(15 to "ל-15 דקות", 30 to "לחצי שעה", 60 to "לשעה", 120 to "לשעתיים", 720 to "עד הבוקר")
+                    AlertDialog.Builder(this@MainActivity).setTitle("לנעול את המכשירים של $name")
+                        .setItems(opts.map { it.second }.toTypedArray()) { _, i -> act(JSONObject().put("lock_minutes", opts[i].first), "ננעל") }
+                        .show()
+                })
+                if (pass > now) addView(button("בטל זמן נוסף", Kind.GHOST) { act(JSONObject().put("pass_minutes", 0), "הזמן הנוסף בוטל") })
+            })
+            addView(card().apply {
+                addView(row().apply {
+                    addView(title("מכשירים", 18f), LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(TextView(this@MainActivity).apply {
+                        text = "＋ חבר מכשיר"; setTextColor(Ui.INK); typeface = Ui.BOLD; textSize = 13f
+                        setPadding(dp(14), dp(8), dp(14), dp(8))
+                        background = Ui.rounded(this@MainActivity, Ui.LIME, 999)
+                        setOnClickListener { go { connectDevice(id, name) } }
+                    })
+                })
+                val devices = c.optJSONArray("devices") ?: JSONArray()
+                if (devices.length() == 0) addView(body("עוד לא חובר מכשיר. לחצו \"חבר מכשיר\" לקבלת קוד.", size = 13f))
+                for (i in 0 until devices.length()) addView(deviceRow(devices.getJSONObject(i)))
+            })
+            val usage = mutableMapOf<String, Int>()
+            val devs = c.optJSONArray("devices") ?: JSONArray()
+            for (i in 0 until devs.length()) devs.getJSONObject(i).optJSONObject("report")?.optJSONObject("usage_min")?.let { u ->
+                u.keys().forEach { k -> usage[k] = (usage[k] ?: 0) + u.optInt(k) }
+            }
+            if (usage.isNotEmpty()) addView(card().apply {
+                addView(title("זמן מסך היום", 18f))
+                val top = usage.entries.sortedByDescending { it.value }.take(6)
+                val max = top.first().value.coerceAtLeast(1)
+                top.forEach { (app, min) -> addView(usageRow(app, min, max)) }
+            })
+            addView(button("⚙ ההגדרות של $name", Kind.PRIMARY) { go { editorScreen(id, name) } })
+            addView(button("מחק את הפרופיל", Kind.DANGER) {
+                AlertDialog.Builder(this@MainActivity).setTitle("למחוק את $name?")
+                    .setMessage("כל המכשירים של $name ינותקו מההגנה.")
+                    .setPositiveButton("מחק") { _, _ ->
+                        bg({ Account.api(this@MainActivity, "DELETE", "/api/children/$id"); Account.api(this@MainActivity, "GET", "/api/me") }) {
+                            me = it; onBackPressed()
+                        }
+                    }
+                    .setNegativeButton("ביטול", null).show()
+            })
+        }
+    }
+
+    private fun deviceRow(d: JSONObject) = row().apply {
+        setPadding(0, dp(10), 0, dp(6))
+        val seen = d.optLong("last_seen")
+        val online = System.currentTimeMillis() - seen < 8 * 60_000
+        val report = d.optJSONObject("report") ?: JSONObject()
+        addView(TextView(this@MainActivity).apply {
+            text = if (d.optString("platform") == "browser") "💻" else "📱"; textSize = 20f; gravity = Gravity.CENTER
+            background = Ui.rounded(this@MainActivity, Color.argb(70, 0, 0, 0), 14)
+        }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, dp(8), 0)
+            addView(title(d.optString("name"), 15f))
+            addView(body(if (online) "● מחובר" else "נראה ${ago(seen)}", if (online) Ui.LIME else Ui.MUTED, 12f))
+            if (report.has("service_on") && !report.optBoolean("service_on") && d.optString("platform") == "android")
+                addView(body("⚠ הסינון כבוי במכשיר", Ui.AMBER, 12f))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(TextView(this@MainActivity).apply {
+            text = "✕"; setTextColor(Ui.MUTED); textSize = 15f; gravity = Gravity.CENTER
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity).setTitle("לנתק את ${d.optString("name")}?")
+                    .setMessage("המכשיר יפסיק לקבל הגדרות ויצא ממצב ילד.")
+                    .setPositiveButton("נתק") { _, _ ->
+                        bg({ Account.api(this@MainActivity, "DELETE", "/api/devices/${d.optString("id")}"); Account.api(this@MainActivity, "GET", "/api/me") }) { me = it; refreshCurrent() }
+                    }
+                    .setNegativeButton("ביטול", null).show()
+            }
+        }, LinearLayout.LayoutParams(dp(40), dp(40)))
+    }
+
+    private fun usageRow(app: String, min: Int, max: Int) = row().apply {
+        setPadding(0, dp(5), 0, dp(5))
+        addView(body(app, Ui.TEXT, 14f).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, -2, 1.2f))
+        val track = LinearLayout(this@MainActivity).apply {
+            background = Ui.rounded(this@MainActivity, Color.argb(24, 255, 255, 255), 99)
+            addView(View(this@MainActivity).apply { background = Ui.rounded(this@MainActivity, Ui.LIME, 99) },
+                LinearLayout.LayoutParams(0, -1, min.toFloat()))
+            addView(View(this@MainActivity), LinearLayout.LayoutParams(0, -1, (max - min).toFloat().coerceAtLeast(0.001f)))
+        }
+        addView(track, LinearLayout.LayoutParams(0, dp(7), 2f).apply { setMargins(dp(10), 0, dp(10), 0) })
+        addView(body(minutesText(min), size = 13f))
+    }
+
+    // ================================================================ settings editor (remote)
+
+    /**
+     * Edits a child's settings (or the self user's) on a copy, with a save bar.
+     * [parent] is a parent session on the child's own device.
+     */
+    private fun editorScreen(childId: String, name: String, parent: Account.Session? = null) {
+        val c = if (parent == null) childJson(childId) else null
+        val self = c?.optString("kind") == "self"
+        val source = when {
+            c != null -> c.optJSONObject("pending") ?: c.optJSONObject("settings") ?: JSONObject()
+            else -> JSONObject().put("policy", PolicyStore.load(this).toJson())
+                .put("blur", PolicyStore.blurStrength(this)).put("speed", PolicyStore.speed(this))
+                .put("pin", PolicyStore.prefs(this).getString(PolicyStore.KEY_PIN, "").orEmpty())
+        }
+        val original = Draft.fromJson(source)
+        val draft = original.copy()
+        val apps = if (c == null || self) launcherApps() else {
+            val set = sortedSetOf(String.CASE_INSENSITIVE_ORDER)
+            val devs = c.optJSONArray("devices") ?: JSONArray()
+            for (i in 0 until devs.length()) devs.getJSONObject(i).optJSONObject("report")?.let { r ->
+                r.optJSONArray("apps")?.let { a -> for (j in 0 until a.length()) set += a.optString(j) }
+                r.optJSONObject("usage_min")?.keys()?.forEach { set += it }
+            }
+            set.toList()
+        }
+        val browserOnly = c?.optJSONArray("devices")?.let { d -> d.length() > 0 && (0 until d.length()).all { d.getJSONObject(it).optString("platform") == "browser" } } ?: false
+
+        lateinit var saveBtn: TextView
+        val bar = row().apply {
+            background = Ui.rounded(this@MainActivity, Color.argb(240, 12, 15, 18), 24, 1, Ui.LINE)
+            elevation = dp(10).toFloat()
+            setPadding(dp(14), dp(6), dp(6), dp(6))
+            visibility = View.GONE
+            addView(body("יש שינויים שלא נשמרו", Ui.TEXT, 13f), LinearLayout.LayoutParams(0, -2, 1f))
+            saveBtn = button("שמור", Kind.PRIMARY) {
+                busy(saveBtn, {
+                    val body = JSONObject().put("settings", draft.toJson())
+                    val r = if (parent != null) Account.apiAs(parent, "PUT", "/api/children/$childId", body)
+                    else Account.api(this@MainActivity, "PUT", "/api/children/$childId", body)
+                    if (PolicyStore.isManaged(this@MainActivity)) runCatching { RemoteSync.sync(this@MainActivity) }
+                    r
+                }) { r ->
+                    r.optJSONObject("child")?.let(::replaceChild)
+                    if (r.optString("note") == "pending") {
+                        AlertDialog.Builder(this@MainActivity).setTitle("⏳ נשמר, ייכנס לתוקף בעוד שעה")
+                            .setMessage("השינוי מקל על ההגנה, ולכן הוא ממתין שעה. אם תתחרטו, אפשר לבטל אותו במסך הבית.")
+                            .setPositiveButton("הבנתי") { _, _ -> onBackPressed() }.show()
+                    } else { toast("✔ נשמר"); onBackPressed() }
+                }
+            }.apply { layoutParams = LinearLayout.LayoutParams(-2, -2); minWidth = dp(110) }
+            addView(saveBtn)
+        }
+        val editor = SettingsEditor(this, draft, apps, browserOnly) {
+            val dirty = !draft.same(original)
+            if (dirty && bar.visibility != View.VISIBLE) {
+                bar.visibility = View.VISIBLE
+                bar.translationY = dp(80).toFloat()
+                bar.animate().translationY(0f).setDuration(220).start()
+            } else if (!dirty) bar.visibility = View.GONE
+        }
+        screen(bottom = bar) {
+            addView(backRow())
+            addView(title(if (self) "ההגדרות שלי" else "ההגדרות של $name", 26f))
+            addView(body(
+                if (self) "שינוי שמחמיר נכנס מיד. שינוי שמקל על ההגנה ייכנס לתוקף רק אחרי שעה."
+                else "השינויים יגיעו לכל המכשירים של $name תוך כ-3 דקות.",
+                size = 13f,
+            ))
+            if (c?.optJSONObject("pending") != null) addView(pill("⏳ מוצגים השינויים שממתינים לכניסה לתוקף", Ui.AMBER))
+            addView(editor.build())
+        }
+    }
 
     private fun launcherApps(): List<String> {
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return packageManager.queryIntentActivities(launcher, 0)
             .filter { it.activityInfo.packageName != packageName }
             .map { it.loadLabel(packageManager).toString() }
-            .distinct()
-            .sortedBy { it.lowercase() }
+            .distinct().sortedBy { it.lowercase() }
     }
 
-    private fun pickOneApp(done: (String) -> Unit) {
-        val apps = launcherApps()
-        AlertDialog.Builder(this)
-            .setTitle("בחר אפליקציה")
-            .setItems(apps.toTypedArray()) { _, i -> done(apps[i]) }
-            .setNegativeButton("ביטול", null)
-            .show()
-    }
+    // ================================================================ activity & profile
 
-    // ---------------------------------------------------------------- quick setup
-
-    private var presetCard: LinearLayout? = null
-
-    /** Redraws the quick-setup card so it shows which preset (if any) the rules now match. */
-    private fun refreshPreset() {
-        val c = presetCard ?: return
-        c.removeAllViews()
-        fillPreset(c, PolicyStore.load(this))
-    }
-
-    private fun presetCard(p: Policy) = card().also { presetCard = it; fillPreset(it, p) }
-
-    private fun fillPreset(c: LinearLayout, p: Policy) = c.apply {
-        addView(title("הגדרה מהירה", 18f))
-        addView(body("בחר נקודת התחלה. אחר כך אפשר לשנות כל דבר למטה. הרשימות שלך (מילים, אתרים, אפליקציות) לא נמחקות."))
-        val current = PRESETS.firstOrNull { (_, _, make) -> make(p).sameRules(p) }?.first ?: "custom"
-        addView(segmented(PRESETS.map { it.first to it.second }, current, stretch = true) { chosen ->
-            guarded {
-                val make = PRESETS.first { it.first == chosen }.third
-                PolicyStore.update(this@MainActivity, make)
-                Toast.makeText(this@MainActivity, "ההגדרות עודכנו", Toast.LENGTH_SHORT).show()
-                build()
-            }
-        })
-        addView(body(
-            when (current) {
-                "kids" -> "ילדים: הכל חסום, רגישות מחמירה, ומילים נחסמות בכל מקום."
-                "recommended" -> "מומלץ: עירום, הימורים ופגיעה עצמית נחסמים. תוכן חושפני, פרסומות לא צנועות ודם מטושטשים."
-                "minimal" -> "מינימלי: רק עירום ותוכן חושפני ברור. שאר הדברים מותרים."
-                else -> "מותאם אישית: שינית הגדרות בעצמך."
-            },
-            size = 12f,
-        ))
-    }
-
-    // ---------------------------------------------------------------- categories
-
-    private fun categoriesCard(p: Policy) = card().apply {
-        addView(title("מה לחסום", 18f))
-        addView(body("לכל סוג תוכן: חסימה, טשטוש או מותר. תמונות נבדקות בבינה מלאכותית בתוך הטלפון, ושאר הסוגים לפי מילים."))
-        val options = listOf(Action.BLOCK to "חסום", Action.BLUR to "טשטש", Action.ALLOW to "מותר")
-        for ((key, label) in Policy.CATEGORY_LABELS) {
-            val row = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(6), 0, dp(6))
-            }
-            row.addView(TextView(this@MainActivity).apply {
-                text = label + if (key in IMAGE_CATEGORIES) "  🖼" else ""
-                setTextColor(Ui.TEXT)
-                textSize = 15f
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(segmented(options, p.action(key)) { chosen ->
-                guarded {
-                    PolicyStore.update(this@MainActivity) { it.copy(categories = it.categories + (key to chosen)) }
-                    refreshPreset()
-                }
-            })
-            addView(row)
-        }
-        addView(body("🖼 = מזוהה גם בתמונות ובסרטונים (עירום, תוכן חושפני, נשק, אלכוהול, מכונות מזל). כל השאר מזוהה לפי מילים, ורק בתוך פרסומות (ליד \"ממומן\" / \"Sponsored\").", size = 12f))
-        addView(android.widget.Switch(this@MainActivity).apply {
-            text = "חסום מילים גם מחוץ לפרסומות (מחמיר, לילדים)"
-            setTextColor(Ui.TEXT)
-            isChecked = p.textEverywhere
-            setPadding(0, dp(10), 0, dp(4))
-            setOnCheckedChangeListener { _, on ->
-                guarded {
-                    PolicyStore.update(this@MainActivity) { it.copy(textEverywhere = on) }
-                    refreshPreset()
-                }
-            }
-        })
-        addView(body("כבוי: מיילים, חיפושים והודעות לא יוסתרו בגלל מילה. מילים שהוספת בעצמך נחסמות בכל מקום.", size = 12f))
-    }
-
-    // ---------------------------------------------------------------- sensitivity
-
-    private fun sensitivityCard(p: Policy) = card().apply {
-        addView(title("רגישות הזיהוי", 18f))
-        addView(body("כמה בטוח צריך להיות המודל לפני שהוא מסתיר תמונה."))
-        val options = listOf("strict" to "מחמירה", "balanced" to "מאוזנת", "relaxed" to "מקלה")
-        val hint = body("")
-        fun explain(k: String) {
-            hint.text = when (k) {
-                "strict" -> "מסתיר גם מקרים גבוליים. מתאים לילדים. לפעמים יסתיר גם תמונות תקינות."
-                "relaxed" -> "מסתיר רק תוכן ברור. כמעט בלי טעויות, אבל יפספס מקרים גבוליים."
-                else -> "איזון בין הגנה לבין מעט טעויות. מומלץ לרוב המשתמשים."
-            }
-        }
-        explain(p.sensitivity)
-        addView(segmented(options, p.sensitivity, stretch = true) { chosen ->
-            guarded {
-                PolicyStore.update(this@MainActivity) { it.copy(sensitivity = chosen) }
-                explain(chosen)
-                refreshPreset()
-            }
-        })
-        addView(hint)
-    }
-
-    // ---------------------------------------------------------------- blur strength
-
-    private fun blurCard() = card().apply {
-        addView(title("עוצמת הטשטוש", 18f))
-        val label = body("")
-        val preview = ImageView(this@MainActivity).apply { scaleType = ImageView.ScaleType.FIT_XY }
-        val tint = View(this@MainActivity)
-        val frame = FrameLayout(this@MainActivity).apply {
-            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat() }
-            clipToOutline = true
-            addView(preview, FrameLayout.LayoutParams(-1, -1))
-            addView(tint, FrameLayout.LayoutParams(-1, -1))
-            addView(TextView(this@MainActivity).apply {
-                text = "🛡 VEILA"
-                setTextColor(Ui.LIME)
-                paint.isFakeBoldText = true
-            }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-        }
-        val sample = sampleBitmap()
-        fun render(v: Int) {
-            label.text = when {
-                v >= 100 -> "מקסימום: התוכן מוסתר לגמרי"
-                v >= 70 -> "חזק ($v%)"
-                v >= 35 -> "בינוני ($v%)"
-                else -> "עדין ($v%): רואים צבעים וצורות כלליות"
-            }
-            if (v >= 100) {
-                preview.setImageDrawable(null)
-                tint.setBackgroundColor(Ui.BG)
-            } else {
-                val f = 12 + v * 78 / 100
-                preview.setImageBitmap(
-                    Bitmap.createScaledBitmap(sample, maxOf(2, sample.width / f), maxOf(2, sample.height / f), true),
-                )
-                tint.setBackgroundColor(Color.argb(VeilOverlay.tintAlpha(v), 7, 9, 10))
-            }
-        }
-        val current = PolicyStore.blurStrength(this@MainActivity)
-        render(current)
-        addView(frame, LinearLayout.LayoutParams(-1, dp(120)).apply { setMargins(0, dp(8), 0, dp(4)) })
-        addView(label)
-        addView(SeekBar(this@MainActivity).apply {
-            max = 100
-            progress = current
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, v: Int, fromUser: Boolean) = render(v)
-                override fun onStartTrackingTouch(s: SeekBar) {}
-                override fun onStopTrackingTouch(s: SeekBar) {
-                    guarded(onDenied = { s.progress = PolicyStore.blurStrength(this@MainActivity) }) {
-                        PolicyStore.prefs(this@MainActivity).edit().putInt(PolicyStore.KEY_BLUR, s.progress).apply()
-                    }
-                }
-            })
-        })
-        addView(rangeLabels("עדין", "מקסימום"))
-    }
-
-    // ---------------------------------------------------------------- speed
-
-    private fun speedCard() = card().apply {
-        addView(title("מהירות תגובה", 18f))
-        val label = body("")
-        val names = listOf(
-            "חיסכון בסוללה: בדיקה כל 4 שניות, עד 4 תמונות בכל פעם",
-            "רגיל: בדיקה כל 1.8 שניות, עד 7 תמונות. מומלץ",
-            "מהיר: בדיקה כל 0.9 שניות, עד 10 תמונות",
-            "מקסימלי: בדיקה כל חצי שנייה, עד 14 תמונות. צורך יותר סוללה",
-        )
-        val current = PolicyStore.speed(this@MainActivity)
-        label.text = names[current]
-        addView(label)
-        addView(SeekBar(this@MainActivity).apply {
-            max = 3
-            progress = current
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, v: Int, fromUser: Boolean) { label.text = names[v] }
-                override fun onStartTrackingTouch(s: SeekBar) {}
-                override fun onStopTrackingTouch(s: SeekBar) {
-                    guarded(onDenied = { s.progress = PolicyStore.speed(this@MainActivity) }) {
-                        PolicyStore.prefs(this@MainActivity).edit().putInt(PolicyStore.KEY_SPEED, s.progress).apply()
-                    }
-                }
-            })
-        })
-        addView(rangeLabels("חיסכון", "מקסימום"))
-        addView(body("בכל רמה, שינוי במסך (גלילה, מעבר דף) נבדק מיד. המהירות קובעת כמה מהר נבדקים סרטונים ותוכן שמתחלף לבד.", size = 12f))
-    }
-
-    // ---------------------------------------------------------------- words, sites, apps
-
-    private fun wordsCard() = card().apply {
-        addView(title("מילים חסומות", 18f))
-        addView(body("מילה שתוסיף כאן תוסתר בכל מקום שהיא מופיעה, גם בצורות ארוכות יותר (\"הימור\" תופס גם \"הימורים\"). מה שאתה מקליד בעצמך לא מוסתר."))
-        addView(listEditor(
-            hintText = "הקלד מילה או ביטוי",
-            emptyText = "עוד לא הוספת מילים.",
-            get = { it.blockedKeywords },
-            set = { p, items -> p.copy(blockedKeywords = items) },
-            normalize = { it.trim() },
-        ))
-    }
-
-    private fun sitesCard() = card().apply {
-        addView(title("אתרים חסומים", 18f))
-        addView(body("כשהאתר נפתח בדפדפן, כל המסך מוסתר. אתר חוסם גם את כל תתי-האתרים שלו."))
-        addView(listEditor(
-            hintText = "למשל: tiktok.com",
-            emptyText = "אין אתרים חסומים.",
-            get = { it.blockedDomains },
-            set = { p, items -> p.copy(blockedDomains = items) },
-            normalize = ::cleanDomain,
-            type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
-        ))
-    }
-
-    private fun appsCard() = card().apply {
-        addView(title("אפליקציות חסומות", 18f))
-        addView(body("כשהאפליקציה נפתחת, כל המסך מוסתר ואפשר רק לחזור למסך הבית."))
-        lateinit var refresh: () -> Unit
-        addView(button("➕ בחר אפליקציות", primary = false) { guarded { pickApps { refresh() } } })
-        val items = itemsView(
-            emptyText = "אין אפליקציות חסומות.",
-            get = { it.blockedApps },
-            set = { p, list -> p.copy(blockedApps = list) },
-        )
-        refresh = items.second
-        addView(items.first)
-    }
-
-    /** An input with an "add" button and the current items, each with a ✕ to delete it. */
-    private fun listEditor(
-        hintText: String,
-        emptyText: String,
-        get: (Policy) -> List<String>,
-        set: (Policy, List<String>) -> Policy,
-        normalize: (String) -> String,
-        type: Int = InputType.TYPE_CLASS_TEXT,
-    ) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        val (itemsBox, refresh) = itemsView(emptyText, get, set)
-        val field = input(hintText, type).apply { imeOptions = EditorInfo.IME_ACTION_DONE }
-        fun add() {
-            val words = field.text.split(',', '\n').map(normalize).filter { it.isNotBlank() }
-            if (words.isEmpty()) return
-            guarded {
-                val current = get(PolicyStore.load(this@MainActivity))
-                val fresh = words.filter { w -> current.none { it.equals(w, ignoreCase = true) } }.distinct()
-                if (fresh.isEmpty()) {
-                    Toast.makeText(this@MainActivity, "כבר ברשימה", Toast.LENGTH_SHORT).show()
-                } else {
-                    PolicyStore.update(this@MainActivity) { set(it, current + fresh) }
-                    refresh()
-                }
-                field.setText("")
-            }
-        }
-        field.setOnEditorActionListener { _, action, _ ->
-            if (action == EditorInfo.IME_ACTION_DONE) { add(); true } else false
-        }
-        val row = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, dp(4))
-            addView(field, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(button("הוסף") { add() }.apply {
-                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) }
-                setPadding(dp(18), 0, dp(18), 0)
-            })
-        }
-        addView(row)
-        addView(itemsBox)
-    }
-
-    /** The current items of a list, one row each with a ✕ button. Returns the view and a refresh function. */
-    private fun itemsView(
-        emptyText: String,
-        get: (Policy) -> List<String>,
-        set: (Policy, List<String>) -> Policy,
-    ): Pair<LinearLayout, () -> Unit> {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        lateinit var refresh: () -> Unit
-        refresh = {
-            box.removeAllViews()
-            val items = get(PolicyStore.load(this))
-            if (items.isEmpty()) box.addView(body(emptyText, size = 13f))
-            items.forEach { item ->
-                box.addView(itemRow(item) {
-                    guarded {
-                        PolicyStore.update(this) { p -> set(p, get(p).filterNot { it == item }) }
-                        refresh()
-                    }
+    private fun LinearLayout.activityTab(m: JSONObject) {
+        addView(title("פעילות", 28f))
+        val items = m.optJSONArray("activity") ?: JSONArray()
+        if (items.length() == 0) { addView(body("עוד אין פעילות.")); return }
+        val icons = mapOf("lock" to "🔒", "pass" to "⏱", "settings" to "⚙", "device" to "📱", "child" to "🧒", "member" to "👥", "account" to "✨")
+        addView(card(8).apply {
+            for (i in 0 until items.length()) {
+                val a = items.getJSONObject(i)
+                addView(row().apply {
+                    setPadding(dp(8), dp(10), dp(8), dp(10))
+                    addView(TextView(this@MainActivity).apply { text = icons[a.optString("kind")] ?: "•"; textSize = 18f; gravity = Gravity.CENTER }, LinearLayout.LayoutParams(dp(36), -2))
+                    addView(body(a.optString("detail"), Ui.TEXT, 14f), LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(body(ago(parseIso(a.optString("created_at"))), size = 12f))
                 })
             }
-        }
-        refresh()
-        return box to refresh
+        })
     }
 
-    /** One list row: the text and a red ✕ that calls [onDelete]. */
-    private fun itemRow(text: String, onDelete: () -> Unit) = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(14), dp(4), dp(4), dp(4))
-        background = GradientDrawable().apply {
-            cornerRadius = dp(12).toFloat()
-            setColor(Color.rgb(24, 28, 31))
-        }
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(3), 0, dp(3)) }
-        addView(TextView(this@MainActivity).apply {
-            this.text = text
-            textSize = 15f
-            setTextColor(Ui.TEXT)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        addView(TextView(this@MainActivity).apply {
-            this.text = "✕"
-            textSize = 18f
-            setTextColor(Ui.RED)
-            gravity = Gravity.CENTER
-            contentDescription = "מחק"
-            setOnClickListener { onDelete() }
-        }, LinearLayout.LayoutParams(dp(44), dp(40)))
-    }
-
-    private fun minutesText(min: Int) = when {
-        min < 60 -> "$min דק׳"
-        min % 60 == 0 -> if (min == 60) "שעה" else if (min == 120) "שעתיים" else "${min / 60} שעות"
-        else -> "${min / 60}:${"%02d".format(min % 60)} שע׳"
-    }
-
-    private fun shortMinutes(min: Int) = if (min < 60) "${min}ד׳" else if (min % 60 == 0) "${min / 60}ש׳" else "${min / 60}.5ש׳"
-
-    private fun pickApps(done: () -> Unit) {
-        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = packageManager.queryIntentActivities(launcher, 0)
-            .filter { it.activityInfo.packageName != packageName }
-            .map { it.loadLabel(packageManager).toString() }
-            .distinct()
-            .sortedBy { it.lowercase() }
-        val blocked = PolicyStore.load(this).blockedApps.map { it.lowercase() }.toSet()
-        val checked = BooleanArray(apps.size) { apps[it].lowercase() in blocked }
-        AlertDialog.Builder(this)
-            .setTitle("סמן אפליקציות לחסימה")
-            .setMultiChoiceItems(apps.toTypedArray(), checked) { _, i, on -> checked[i] = on }
-            .setPositiveButton("שמור") { _, _ ->
-                val chosen = apps.filterIndexed { i, _ -> checked[i] }
-                // Keep names that are not installed right now (e.g. added earlier).
-                val kept = PolicyStore.load(this).blockedApps.filter { b -> apps.none { it.equals(b, true) } }
-                PolicyStore.update(this@MainActivity) { it.copy(blockedApps = kept + chosen) }
-                done()
+    private fun LinearLayout.profileTab(m: JSONObject) {
+        val profile = m.optJSONObject("profile") ?: JSONObject()
+        val user = m.optJSONObject("user") ?: JSONObject()
+        addView(title("פרופיל", 28f))
+        addView(card().apply {
+            addView(row().apply {
+                addView(avatar(profile.optString("name").ifEmpty { user.optString("email") }.uppercase(), Ui.AVATARS[1], 56))
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(14), 0, 0, 0)
+                    addView(title(profile.optString("name").ifEmpty { "בלי שם" }, 20f))
+                    addView(body(user.optString("email"), size = 13f).apply { textDirection = View.TEXT_DIRECTION_LTR; textAlignment = View.TEXT_ALIGNMENT_VIEW_START })
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            })
+            addView(button("שינוי שם", Kind.GHOST) {
+                val f = input("השם שלך").apply { setText(profile.optString("name")) }
+                AlertDialog.Builder(this@MainActivity).setTitle("השם שלך")
+                    .setView(FrameLayout(this@MainActivity).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(f) })
+                    .setPositiveButton("שמור") { _, _ -> bg({ Account.api(this@MainActivity, "POST", "/api/me", JSONObject().put("name", f.text.toString().trim())) }) { me = it; refreshCurrent() } }
+                    .setNegativeButton("ביטול", null).show()
+            })
+        })
+        val days = ((parseIso(profile.optString("trial_ends_at")) - System.currentTimeMillis()) / 86_400_000L).coerceAtLeast(0)
+        addView(card().apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.argb(46, 198, 244, 50), Color.argb(40, 14, 124, 123))).apply {
+                cornerRadius = dp(22).toFloat(); setStroke(dp(1), Color.argb(70, 198, 244, 50))
             }
-            .setNegativeButton("ביטול", null)
-            .show()
-    }
-
-    private fun cleanDomain(s: String) = s.lowercase().trim()
-        .removePrefix("https://").removePrefix("http://").removePrefix("www.").substringBefore('/')
-
-    // ---------------------------------------------------------------- mode & message
-
-    private fun modeCard(p: Policy) = card().apply {
-        addView(title("מצב והודעת חסימה", 18f))
-        addView(segmented(listOf("self" to "שמירה עצמית", "parent" to "הורים"), p.mode, stretch = true) { chosen ->
-            guarded {
-                PolicyStore.update(this@MainActivity) {
-                    val msg = when {
-                        chosen == "parent" && it.blockMessageHe == Policy.DEFAULT.blockMessageHe -> PARENT_MESSAGE
-                        chosen == "self" && it.blockMessageHe == PARENT_MESSAGE -> Policy.DEFAULT.blockMessageHe
-                        else -> it.blockMessageHe
-                    }
-                    it.copy(mode = chosen, blockMessageHe = msg)
+            addView(title("✨ ניסיון חינם", 18f))
+            addView(body("נשארו $days ימים. כל התכונות פתוחות.", Ui.TEXT, 14f))
+        })
+        if (profile.optString("account_type") == "parent") {
+            addView(card().apply {
+                addView(title("הורים במשפחה", 18f))
+                val members = m.optJSONObject("family")?.optJSONArray("members") ?: JSONArray()
+                for (i in 0 until members.length()) {
+                    val p = members.getJSONObject(i)
+                    addView(row().apply {
+                        setPadding(0, dp(8), 0, dp(8))
+                        addView(avatar(p.optString("name").ifEmpty { p.optString("email") }.uppercase(), Ui.AVATARS[(i + 1) % Ui.AVATARS.size], 38))
+                        addView(LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(dp(12), 0, 0, 0)
+                            addView(title(p.optString("name").ifEmpty { "הורה" } + if (p.optBoolean("me")) " (אני)" else "", 15f))
+                            addView(body(p.optString("email"), size = 12f).apply { textDirection = View.TEXT_DIRECTION_LTR; textAlignment = View.TEXT_ALIGNMENT_VIEW_START })
+                        }, LinearLayout.LayoutParams(0, -2, 1f))
+                        addView(body(if (p.optString("role") == "owner") "בעלים" else "הורה", size = 12f))
+                    })
                 }
-                build()
-            }
-        })
-        val msg = body("ההודעה על הטשטוש: \"${p.blockMessageHe}\"", Ui.TEXT)
-        addView(msg)
-        addView(button("שנה את ההודעה", primary = false) {
-            guarded {
-                val field = EditText(this@MainActivity).apply { setText(PolicyStore.load(this@MainActivity).blockMessageHe) }
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("הודעת החסימה")
-                    .setView(FrameLayout(this@MainActivity).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field) })
-                    .setPositiveButton("שמור") { _, _ ->
-                        val text = field.text.toString().trim().ifEmpty { Policy.DEFAULT.blockMessageHe }
-                        PolicyStore.update(this@MainActivity) { it.copy(blockMessageHe = text) }
-                        msg.text = "ההודעה על הטשטוש: \"$text\""
+                addView(button("＋ הזמן הורה נוסף", Kind.PRIMARY) {
+                    bg({ Account.api(this@MainActivity, "POST", "/api/family/invite") }) { r ->
+                        val text = "הצטרפו אליי לניהול המשפחה ב-Veila: ${r.optString("link")}\n(או באפליקציה: פרופיל ← \"יש לי קוד הזמנה\" ← ${r.optString("code")})"
+                        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "שליחת הזמנה"))
                     }
-                    .setNegativeButton("ביטול", null)
-                    .show()
-            }
-        })
-    }
-
-    // ---------------------------------------------------------------- tools
-
-    private fun toolsCard() = card().apply {
-        addView(title("כלים", 18f))
-        addView(button("בדיקת מערכת", primary = false) {
-            startActivity(Intent(this@MainActivity, TestActivity::class.java))
-        })
-        addView(button("נעילת הגדרות בקוד", primary = false) { guarded { setPin() } })
-        addView(button("איפוס להגדרות ברירת מחדל", primary = false) {
-            guarded {
-                PolicyStore.save(this@MainActivity, Policy.DEFAULT)
-                PolicyStore.prefs(this@MainActivity).edit().remove(PolicyStore.KEY_BLUR).remove(PolicyStore.KEY_SPEED).apply()
-                build()
-            }
-        })
-    }
-
-    // ---------------------------------------------------------------- widgets
-
-    /** A row of pill buttons; exactly one is selected. */
-    private fun <T> segmented(
-        options: List<Pair<T, String>>,
-        selected: T,
-        stretch: Boolean = false,
-        onSelect: (T) -> Unit,
-    ): LinearLayout {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        var current = selected
-        val views = mutableListOf<TextView>()
-        fun paint() = views.forEachIndexed { i, v ->
-            val on = options[i].first == current
-            v.setTextColor(if (on) Color.rgb(11, 15, 5) else Ui.MUTED)
-            v.background = GradientDrawable().apply {
-                cornerRadius = dp(999).toFloat()
-                setColor(if (on) Ui.LIME else Color.rgb(24, 28, 31))
-                setStroke(dp(1), if (on) Ui.LIME else Ui.LINE)
-            }
-        }
-        options.forEach { (value, text) ->
-            val v = TextView(this).apply {
-                this.text = text
-                textSize = 13f
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(7), dp(12), dp(7))
-                setOnClickListener {
-                    if (value == current) return@setOnClickListener
-                    // If a PIN is refused, guarded() rebuilds the screen from the stored values.
-                    current = value
-                    paint()
-                    onSelect(value)
-                }
-            }
-            views += v
-            row.addView(v, LinearLayout.LayoutParams(if (stretch) 0 else -2, -2, if (stretch) 1f else 0f).apply {
-                setMargins(dp(3), dp(4), dp(3), dp(4))
+                })
+                addView(button("יש לי קוד הזמנה", Kind.GHOST) {
+                    val f = input("קוד הזמנה").apply { textDirection = View.TEXT_DIRECTION_LTR }
+                    AlertDialog.Builder(this@MainActivity).setTitle("הצטרפות למשפחה")
+                        .setView(FrameLayout(this@MainActivity).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(f) })
+                        .setPositiveButton("הצטרף") { _, _ -> joinFamily(f.text.toString()) }
+                        .setNegativeButton("ביטול", null).show()
+                })
             })
         }
-        paint()
-        return row
-    }
-
-    private fun rangeLabels(start: String, end: String) = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        addView(body(start, size = 12f), LinearLayout.LayoutParams(0, -2, 1f))
-        addView(body(end, size = 12f).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
-    }
-
-    private fun sampleBitmap(): Bitmap {
-        val bmp = Bitmap.createBitmap(480, 160, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        c.drawRect(0f, 0f, 480f, 160f, Paint().apply {
-            shader = LinearGradient(0f, 0f, 480f, 160f, 0xFFFB7185.toInt(), 0xFFF59E0B.toInt(), Shader.TileMode.CLAMP)
+        addView(card().apply {
+            addView(title("המכשיר הזה", 18f))
+            val on = VeilaAccessibilityService.running
+            addView(body(if (on) "● Veila פעילה כאן" else "○ הסינון לא פעיל בטלפון הזה", if (on) Ui.LIME else Ui.MUTED, 14f))
+            addView(button("בדיקת מערכת", Kind.GHOST) { startActivity(Intent(this@MainActivity, TestActivity::class.java)) })
         })
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        p.color = 0xFF1E3A8A.toInt(); c.drawCircle(110f, 80f, 55f, p)
-        p.color = 0xFFFFFFFF.toInt(); c.drawRect(220f, 40f, 420f, 70f, p)
-        p.color = 0xFF14532D.toInt(); c.drawRect(220f, 95f, 360f, 120f, p)
-        return bmp
+        addView(button("התנתק", Kind.DANGER) {
+            AlertDialog.Builder(this@MainActivity).setTitle("להתנתק?")
+                .setPositiveButton("התנתק") { _, _ ->
+                    bg({
+                        Account.signOut(this@MainActivity)
+                        if (PolicyStore.isManaged(this@MainActivity) && !PolicyStore.isChildDevice(this@MainActivity)) RemoteSync.unpairLocally(this@MainActivity)
+                    }) { me = null; tab = "kids"; replace(::welcome) }
+                }
+                .setNegativeButton("ביטול", null).show()
+        })
     }
 
-    // ---------------------------------------------------------------- parent PIN
+    private fun joinFamily(code: String) {
+        pendingInvite = null
+        bg({ Account.api(this, "POST", "/api/family/join", JSONObject().put("code", code.trim())) }, { m ->
+            me = m; tab = "kids"; toast("הצטרפת למשפחה ✔"); replace(::parentHome)
+        }) { e -> toast(e.message ?: "לא הצליח"); if (me?.optJSONObject("family") == null) replace(::setup) }
+    }
 
-    private fun hasPin() = !PolicyStore.prefs(this).getString(PolicyStore.KEY_PIN, null).isNullOrEmpty()
+    // ================================================================ self mode
 
-    /** Runs [action] if no PIN is set or the right PIN is entered (once per visit). */
-    private fun guarded(onDenied: () -> Unit = { build() }, action: () -> Unit) {
+    /** Self mode: this phone is the user's own protected device, connected to their profile. */
+    private fun ensureSelfDevice() {
         if (PolicyStore.isManaged(this)) {
-            Toast.makeText(this, "ההגדרות מנוהלות מהטלפון או המחשב של ההורה", Toast.LENGTH_LONG).show()
-            onDenied()
+            bg({ runCatching { RemoteSync.sync(this) } }) { replace(::selfHome) }
             return
         }
-        pinCheck(onDenied, action)
+        replace { loading("מכין את ההגנה שלך…") }
+        bg({
+            val kids = me?.optJSONArray("children") ?: JSONArray()
+            val selfChild = (0 until kids.length()).map { kids.getJSONObject(it) }.firstOrNull { it.optString("kind") == "self" }
+                ?: throw Account.ApiError("לא נמצא פרופיל")
+            val code = Account.api(this, "POST", "/api/children/${selfChild.optString("id")}/code").optString("code")
+            RemoteSync.pair(this, code, android.os.Build.MODEL)
+        }, {
+            replace(::selfHome)
+            if (!VeilaAccessibilityService.running) go(::enableService)
+        }) { e -> replace { offline(e.message ?: "") } }
     }
 
-    /** Asks for the parent PIN if one is set (once per visit). */
-    private fun pinCheck(onDenied: () -> Unit = { build() }, action: () -> Unit) {
-        if (!hasPin() || unlocked) { action(); return }
-        val pin = PolicyStore.prefs(this).getString(PolicyStore.KEY_PIN, null)
-        val field = pinField()
-        AlertDialog.Builder(this)
-            .setTitle("הקלד קוד הורים")
-            .setView(FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field) })
-            .setPositiveButton("אישור") { _, _ ->
-                if (field.text.toString() == pin) { unlocked = true; action() }
-                else { Toast.makeText(this, "קוד שגוי", Toast.LENGTH_SHORT).show(); onDenied() }
+    private fun selfHome() {
+        val m = me ?: return loading()
+        val kids = m.optJSONArray("children") ?: JSONArray()
+        val c = (0 until kids.length()).map { kids.getJSONObject(it) }.firstOrNull { it.optString("kind") == "self" }
+        if (tab != "profile") tab = "kids"
+        val bar = tabBar(listOf("kids" to "🛡  ההגנה שלי", "profile" to "👤  פרופיל"))
+        screen(bottom = bar) {
+            addView(space(6))
+            if (tab == "profile") { profileTab(m); return@screen }
+            val on = VeilaAccessibilityService.running
+            addView(title("ההגנה שלי", 28f))
+            addView(card().apply {
+                addView(row().apply {
+                    addView(TextView(this@MainActivity).apply { text = if (on) "🛡" else "⚠"; textSize = 30f }, LinearLayout.LayoutParams(dp(50), -2))
+                    addView(LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        addView(title(if (on) "Veila פעילה" else "Veila כבויה", 19f, if (on) Ui.LIME else Ui.AMBER))
+                        addView(body(if (on) "המסך נבדק בזמן אמת, בתוך הטלפון." else "צריך להפעיל אותה בהגדרות הנגישות.", size = 13f))
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                })
+                if (!on) addView(button("הפעל עכשיו", Kind.PRIMARY) { go(::enableService) })
+            })
+            val p = PolicyStore.load(this@MainActivity)
+            val used = UsageTracker.total(this@MainActivity, setOf(packageName, "com.android.systemui")) / 60
+            addView(row().apply {
+                addView(stat(PolicyStore.prefs(this@MainActivity).getInt(PolicyStore.KEY_BLOCKED_COUNT, 0).toString(), "תכנים הוסתרו"), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+                addView(stat(minutesText(used), if (p.dailyLimitMin > 0) "מתוך ${minutesText(p.dailyLimitMin)}" else "זמן מסך היום"), LinearLayout.LayoutParams(0, -2, 1f))
+            })
+            if (c != null && c.optJSONObject("pending") != null && c.optLong("pending_at") > System.currentTimeMillis()) {
+                addView(card().apply {
+                    background = Ui.rounded(this@MainActivity, Color.argb(26, 255, 194, 122), 22, 1, Color.argb(90, 255, 194, 122))
+                    addView(title("⏳ שינוי ממתין", 17f, Ui.AMBER))
+                    addView(body("הקלה בהגנה תיכנס לתוקף ב-${clock(c.optLong("pending_at"))}. רוצה לוותר עליה?", Ui.TEXT, 14f))
+                    addView(button("בטל את השינוי", Kind.SECONDARY) {
+                        bg({ Account.api(this@MainActivity, "PUT", "/api/children/${c.optString("id")}", JSONObject().put("cancel_pending", true)) }) { r ->
+                            replaceChild(r.getJSONObject("child")); toast("כל הכבוד 💪"); refreshCurrent()
+                        }
+                    })
+                })
             }
-            .setNegativeButton("ביטול") { _, _ -> onDenied() }
-            .setCancelable(false)
-            .show()
+            addView(card().apply {
+                addView(title("מה מוסתר", 17f))
+                val hidden = Policy.CATEGORY_LABELS.filterKeys { p.hides(it) }.values
+                addView(body(if (hidden.isEmpty()) "כלום" else hidden.joinToString(" · "), Ui.TEXT, 14f))
+                addView(body("${p.blockedKeywords.size} מילים · ${p.blockedDomains.size} אתרים · ${p.blockedApps.size} אפליקציות", size = 13f))
+            })
+            if (c != null) addView(button("⚙ עריכת ההגדרות", Kind.PRIMARY) { go { editorScreen(c.optString("id"), c.optString("name")) } })
+            addView(button("בדיקת מערכת", Kind.GHOST) { startActivity(Intent(this@MainActivity, TestActivity::class.java)) })
+        }
     }
 
-    private fun setPin() {
-        val field = pinField()
-        AlertDialog.Builder(this)
-            .setTitle("קוד חדש (השאר ריק כדי לבטל נעילה)")
-            .setView(FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(field) })
-            .setPositiveButton("שמור") { _, _ ->
-                PolicyStore.prefs(this).edit().putString(PolicyStore.KEY_PIN, field.text.toString()).apply()
-                unlocked = true
-                Toast.makeText(this, if (field.text.isEmpty()) "הנעילה בוטלה" else "הקוד נשמר", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("ביטול", null)
-            .show()
+    // ================================================================ small widgets
+
+    private fun logo(size: Int) = ImageView(this).apply {
+        setImageResource(R.drawable.veila_logo)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        layoutParams = LinearLayout.LayoutParams(dp(size), dp(size)).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, v.width * 0.24f)
+        }
+        clipToOutline = true
+        elevation = dp(12).toFloat()
     }
 
-    private fun pinField() = EditText(this).apply {
-        inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+    private fun pulse(v: View) {
+        v.animate().scaleX(1.08f).scaleY(1.08f).setDuration(700).withEndAction {
+            if (v.isAttachedToWindow) v.animate().scaleX(1f).scaleY(1f).setDuration(700).withEndAction { if (v.isAttachedToWindow) pulse(v) }.start()
+        }.start()
     }
+
+    private fun rise(v: View, delay: Long) {
+        v.alpha = 0f; v.translationY = dp(14).toFloat()
+        v.animate().alpha(1f).translationY(0f).setStartDelay(delay).setDuration(420).setInterpolator(DecelerateInterpolator(1.5f)).start()
+    }
+
+    private fun ring(progress: Float, big: String, small: String, sizeDp: Int = 132) = FrameLayout(this).apply {
+        addView(RingView(this@MainActivity, progress, if (progress >= 1f) Ui.AMBER else Ui.LIME), FrameLayout.LayoutParams(-1, -1))
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            addView(title(big, if (sizeDp < 110) 14f else 20f).apply { gravity = Gravity.CENTER; maxLines = 1 })
+            addView(body(small, size = if (sizeDp < 110) 10f else 12f).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, 0) })
+        }, FrameLayout.LayoutParams(-1, -1))
+        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply { gravity = Gravity.CENTER_HORIZONTAL; setMargins(0, dp(6), 0, dp(10)) }
+    }
+
+    private fun backRow() = row().apply {
+        setPadding(0, dp(4), 0, dp(8))
+        addView(TextView(this@MainActivity).apply {
+            text = "→  חזרה"
+            textSize = 15f
+            setTextColor(Ui.MUTED)
+            setPadding(dp(4), dp(8), dp(12), dp(8))
+            @Suppress("DEPRECATION")
+            setOnClickListener { onBackPressed() }
+        })
+    }
+
+    private fun linkText(text: String, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        setTextColor(Ui.MUTED)
+        gravity = Gravity.CENTER
+        paint.isUnderlineText = true
+        setPadding(0, dp(12), 0, dp(6))
+        setOnClickListener { onClick() }
+    }
+
+    private fun divider(text: String) = row(Gravity.CENTER).apply {
+        setPadding(0, dp(14), 0, dp(6))
+        fun line() = View(this@MainActivity).apply { setBackgroundColor(Ui.LINE) }
+        addView(line(), LinearLayout.LayoutParams(0, dp(1), 1f))
+        addView(body(text, size = 12f).apply { setPadding(dp(12), 0, dp(12), 0) })
+        addView(line(), LinearLayout.LayoutParams(0, dp(1), 1f))
+    }
+
+    private fun clock(t: Long) = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(t))
+
+    private fun ago(t: Long): String {
+        if (t <= 0) return "מזמן"
+        val m = ((System.currentTimeMillis() - t) / 60_000).toInt()
+        return when {
+            m < 1 -> "עכשיו"
+            m < 60 -> "לפני $m דק׳"
+            m < 60 * 24 -> "לפני ${m / 60} שע׳"
+            else -> "לפני ${m / 1440} ימים"
+        }
+    }
+
+    private fun parseIso(s: String): Long = runCatching { java.time.OffsetDateTime.parse(s).toInstant().toEpochMilli() }.getOrDefault(0L)
 
     companion object {
-        private val IMAGE_CATEGORIES = VeilaAccessibilityService.IMAGE_CATEGORIES
-        private const val PARENT_MESSAGE = "התוכן הוסתר כי הוריך הגבילו תוכן זה"
-
-        /** Quick-setup presets: key, label, how they change the rules (lists stay as they are). */
-        val PRESETS: List<Triple<String, String, (Policy) -> Policy>> = listOf(
-            Triple("kids", "ילדים") { p: Policy ->
-                p.copy(
-                    sensitivity = "strict",
-                    textEverywhere = true,
-                    categories = Policy.CATEGORY_LABELS.keys.associateWith { Action.BLOCK },
-                )
-            },
-            Triple("recommended", "מומלץ") { p: Policy ->
-                p.copy(sensitivity = "balanced", textEverywhere = false, categories = Policy.DEFAULT.categories)
-            },
-            Triple("minimal", "מינימלי") { p: Policy ->
-                p.copy(
-                    sensitivity = "relaxed",
-                    textEverywhere = false,
-                    categories = Policy.CATEGORY_LABELS.keys.associateWith { k ->
-                        when (k) {
-                            "nudity" -> Action.BLOCK
-                            "sexual_suggestive", "immodest_ads" -> Action.BLUR
-                            else -> Action.ALLOW
-                        }
-                    },
-                )
-            },
-        )
+        const val EXTRA_PARENT_LOGIN = "parent_login"
+        private const val PARENT_UNLOCK_MS = 10 * 60_000L
     }
 }
