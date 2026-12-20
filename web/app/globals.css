@@ -396,3 +396,15 @@ body { min-height: 100vh; overflow-x: hidden; }
   .pin-setup .row.nowrap, #pin .row.nowrap { flex-direction: column; align-items: stretch; }
   .pin-setup .row.nowrap > *, #pin .row.nowrap > * { width: 100%; max-width: none !important; margin: 0; }
 }
+.warn-box { border-color: rgba(255,181,71,.45) !important; background: rgba(255,181,71,.07) !important; display: flex; gap: 14px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.warn-box b { color: #ffb547; }
+.warn-box p { margin: 4px 0 0; }
+
+/* Child page header on phones: "back" on its own line, the name gets the room it needs. */
+@media (max-width: 640px) {
+  .child-head { flex-wrap: wrap; row-gap: 10px; }
+  .child-head > .btn.ghost { flex: 0 0 100%; justify-content: flex-start; background: none; border: 0; box-shadow: none; padding: 0; min-height: 0; color: var(--muted, #9aa3ab); }
+  .child-head .grow { flex: 1 1 0; min-width: 0; }
+  .child-head h2 { overflow-wrap: anywhere; }
+  .child-head .ring { width: 84px; height: 84px; flex: 0 0 auto; }
+}

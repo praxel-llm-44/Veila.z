@@ -87,7 +87,13 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             requestScan(0); return
         }
         if (key != PolicyStore.KEY_POLICY && key != PolicyStore.KEY_BLUR && key != PolicyStore.KEY_SPEED &&
-            key != PolicyStore.KEY_FREE_UNTIL && key != PolicyStore.KEY_BLOCK_COLOR) return
+            key != PolicyStore.KEY_FREE_UNTIL && key != PolicyStore.KEY_BLOCK_COLOR &&
+            key != PolicyStore.KEY_PREVIEW_UNTIL && key != PolicyStore.KEY_PREVIEW_SETTINGS) return
+        if (key == PolicyStore.KEY_PREVIEW_UNTIL) {
+            // When the trial ends, go back to this phone's own settings.
+            val left = PolicyStore.previewUntil(this) - System.currentTimeMillis()
+            if (left > 0) main.postDelayed({ onSharedPreferenceChanged(null, PolicyStore.KEY_POLICY) }, left + 500)
+        }
         policy = PolicyStore.load(this)
         speed = speedFor(PolicyStore.speed(this))
         verdictCache.evictAll()
@@ -221,13 +227,14 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         if (pkg == runCatching { getSystemService(TelecomManager::class.java).defaultDialerPackage }.getOrNull()) return true
         // In self mode Settings stays open, so nobody can lock themselves out of their own phone.
         if (p.mode != "parent" && pkg == "com.android.settings") return true
-        val label = appLabel(pkg)
-        return p.alwaysAllowedApps.any { it.equals(label, true) || it.equals(pkg, true) }
+        return Rules.anyAppMatches(p.alwaysAllowedApps, appLabel(pkg), pkg)
     }
 
     /** Lock now, bedtime, daily limit, per-app limit. Returns (kind, message) when the app must close. */
     private fun timeGate(pkg: String, p: Policy): Pair<String, String>? {
         if (isEssential(pkg, p)) return null
+        // Trying a child's settings on the parent's phone: content, sites and apps only.
+        if (PolicyStore.previewActive(this)) return null
         val now = System.currentTimeMillis()
         val lockUntil = PolicyStore.prefs(this).getLong(PolicyStore.KEY_LOCK_UNTIL, 0)
         if (lockUntil > now) {
@@ -245,7 +252,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             return "daily" to "⏰ זמן המסך להיום נגמר. נתראה מחר!"
         }
         val label = appLabel(pkg)
-        p.appLimits.entries.firstOrNull { it.key.equals(label, true) || it.key.equals(pkg, true) }?.let { (name, min) ->
+        p.appLimits.entries.firstOrNull { Rules.appMatches(it.key, label, pkg) }?.let { (name, min) ->
             if (UsageTracker.secondsFor(this, pkg) >= min * 60) {
                 return "applimit" to "⏰ הזמן היומי ל-$name נגמר ($min דקות). נתראה מחר!"
             }
@@ -332,14 +339,16 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         val textHits = mutableListOf<Pair<Rect, String>>()
         val imageNodes = mutableListOf<ImageCandidate>()
         var blockedDomain: String? = null
+        var sawAddress = false
 
         for (w in appWindows) {
             val root = w.root ?: continue
             walk(root, 0) { node ->
                 val text = node.text?.toString() ?: node.contentDescription?.toString()
                 if (!text.isNullOrBlank()) {
-                    val urlBar = isUrlBar(node)
-                    if (blockedDomain == null && urlBar) blockedDomain = matchDomain(text, p)
+                    val urlBar = Rules.isUrlBar(node.viewIdResourceName, node.packageName?.toString())
+                    if (urlBar && Rules.host(text).isNotEmpty()) sawAddress = true
+                    if (blockedDomain == null && urlBar) blockedDomain = Rules.blockedSite(text, p.blockedDomains, p.allowedDomains)
                     // Never hide what the user is typing: inputs, search boxes, the address bar.
                     if (!urlBar && !node.isEditable) {
                         Keywords.match(text, p)?.let { cat ->
@@ -359,7 +368,9 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             fullScreenVeil("domain", "האתר $it חסום במכשיר הזה", "site" to it)
             return
         }
-        overlay.remove("full:domain")
+        // The address bar hides while scrolling: a blocked site stays covered until the browser
+        // shows another address or the child leaves the browser.
+        if (sawAddress) overlay.remove("full:domain")
 
         // A parent paused content filtering (time limits and blocked apps/sites still apply).
         if (PolicyStore.filterPaused(this)) {
@@ -602,28 +613,9 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         return false
     }
 
-    private fun isUrlBar(node: AccessibilityNodeInfo): Boolean {
-        val id = node.viewIdResourceName ?: return false
-        return id.endsWith(":id/url_bar") || id.endsWith(":id/location_bar_edit_text") ||
-            id.endsWith(":id/url_field") || id.endsWith(":id/mozac_browser_toolbar_url_view") ||
-            id.endsWith(":id/url")
-    }
-
-    private fun matchDomain(url: String, p: Policy): String? {
-        val host = url.lowercase().removePrefix("https://").removePrefix("http://")
-            .substringBefore('/').removePrefix("www.")
-        if (p.allowedDomains.any { host == it || host.endsWith(".$it") }) return null
-        return p.blockedDomains.map { it.lowercase().removePrefix("www.") }
-            .firstOrNull { host == it || host.endsWith(".$it") }
-    }
-
     private fun isBlockedApp(pkg: String, p: Policy): Boolean {
         if (p.blockedApps.isEmpty() || pkg == packageName) return false
-        val label = appLabel(pkg).lowercase()
-        return p.blockedApps.any { b ->
-            val n = b.lowercase().trim()
-            n.isNotEmpty() && (label == n || label.contains(n) || pkg.lowercase().contains(n.replace(" ", "")))
-        }
+        return Rules.anyAppMatches(p.blockedApps, appLabel(pkg), pkg)
     }
 
     private val labelCache = HashMap<String, String>()

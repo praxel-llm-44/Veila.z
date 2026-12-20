@@ -802,6 +802,18 @@ class MainActivity : Activity() {
                     addView(pill(m.optJSONObject("family")?.optString("name")?.ifEmpty { null } ?: "המשפחה שלי"))
                     addView(title("שלום${if (name.isNotEmpty()) ", $name" else ""} 👋", 28f))
                     addView(space(6))
+                    if (PolicyStore.previewActive(this@MainActivity)) addView(card(16).apply {
+                        background = Ui.rounded(this@MainActivity, Color.argb(30, 198, 244, 50), 22, 2, Ui.LIME)
+                        addView(title("🧪 ניסיון פעיל בטלפון שלך", 16f))
+                        addView(body("מסונן כמו ${PolicyStore.previewName(this@MainActivity)} עד ${clock(PolicyStore.previewUntil(this@MainActivity))}" +
+                            if (!VeilaAccessibilityService.running) ". ⚠ Veila כבויה בטלפון הזה, לכן לא חוסם." else ".", Ui.TEXT, 13f))
+                        addView(row().apply {
+                            if (!VeilaAccessibilityService.running) addView(button("הפעל", Kind.PRIMARY) { go(::enableService) }
+                                .compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
+                            addView(button("⏹ עצור", Kind.SECONDARY) { PolicyStore.stopPreview(this@MainActivity); refreshCurrent() }
+                                .compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
+                        })
+                    })
                     requestsCard(m)?.let { addView(it) }
                     if (m.optJSONObject("family")?.optBoolean("has_pin") == false) addView(card(16).apply {
                         background = Ui.rounded(this@MainActivity, Color.argb(26, 255, 194, 122), 22, 1, Color.argb(90, 255, 194, 122))
@@ -921,13 +933,15 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), 0, dp(12), 0)
                 addView(title(c.optString("name"), 19f))
+                val off = (0 until devices.length()).any { devices.getJSONObject(it).optJSONObject("report")?.let { r -> r.has("service_on") && !r.optBoolean("service_on") } == true }
                 addView(body(
                     when {
-                        devices.length() == 0 -> "עוד לא חובר מכשיר"
-                        online > 0 -> "● $online מחוברים עכשיו"
-                        else -> "${devices.length()} מכשירים"
+                        devices.length() == 0 -> "⚠ לא מחובר: עוד לא חוסם כלום"
+                        off -> "⚠ Veila כבויה בטלפון"
+                        online > 0 -> "● $online מחוברים ומוגנים"
+                        else -> "🛡 ${devices.length()} מכשירים מוגנים"
                     },
-                    if (online > 0) Ui.LIME else Ui.MUTED, 13f,
+                    if (devices.length() == 0 || off) Ui.AMBER else if (online > 0) Ui.LIME else Ui.MUTED, 13f,
                 ))
             }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(TextView(this@MainActivity).apply { text = "‹"; textSize = 26f; setTextColor(Ui.MUTED) })
@@ -1073,6 +1087,63 @@ class MainActivity : Activity() {
 
     private fun copy(text: String) = getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Veila", text))
 
+    /** Is this child actually protected? Nothing is blocked until their phone is connected and Veila is on. */
+    private fun protectionStatus(c: JSONObject): View? {
+        val name = c.optString("name")
+        val id = c.optString("id")
+        val devices = c.optJSONArray("devices") ?: JSONArray()
+        val reports = (0 until devices.length()).map { devices.getJSONObject(it) }
+        val off = reports.filter { it.optJSONObject("report")?.has("service_on") == true && it.optJSONObject("report")?.optBoolean("service_on") == false }
+        val warn = Color.argb(26, 255, 194, 122) to Color.argb(110, 255, 194, 122)
+        return when {
+            reports.isEmpty() -> card(16).apply {
+                background = Ui.rounded(this@MainActivity, warn.first, 22, 1, warn.second)
+                addView(title("⚠ הטלפון של $name עוד לא מחובר", 17f, Ui.AMBER))
+                addView(body("ההגדרות שקבעתם לא חוסמות כלום עד שמחברים את הטלפון של $name: מתקינים שם את Veila ומקלידים את הקוד.", Ui.TEXT, 13f))
+                addView(button("📱 חבר את הטלפון של $name", Kind.PRIMARY) { go { connectDevice(id, name) } })
+                addView(body("רוצים לראות איך זה עובד כבר עכשיו? נסו את ההגדרות בטלפון שלכם (למטה).", size = 12f))
+            }
+            off.isNotEmpty() -> card(16).apply {
+                background = Ui.rounded(this@MainActivity, warn.first, 22, 1, warn.second)
+                addView(title("⚠ Veila כבויה ב${off.first().optString("name").ifEmpty { "טלפון" }} של $name", 17f, Ui.AMBER))
+                addView(body("בלי ההפעלה בהגדרות הנגישות אין חסימה. בטלפון של $name: הגדרות ← נגישות ← אפליקציות מותקנות ← Veila ← הפעלה.", Ui.TEXT, 13f))
+            }
+            else -> null
+        }
+    }
+
+    /** Lets a parent see the blocking work right away: this child's settings on the parent's own phone for a while. */
+    private fun tryOnMyPhoneCard(c: JSONObject): View = card(16).apply {
+        val name = c.optString("name")
+        val now = System.currentTimeMillis()
+        val active = PolicyStore.previewActive(this@MainActivity, now)
+        addView(title("🧪 לנסות בטלפון שלי", 17f))
+        if (active) {
+            addView(body("הטלפון שלך מסונן עכשיו כמו של ${PolicyStore.previewName(this@MainActivity)} עד ${clock(PolicyStore.previewUntil(this@MainActivity))}. פתחו אפליקציה, אתר או תמונה שחסמתם ותראו.", Ui.TEXT, 13f))
+            addView(button("⏹ עצור את הניסיון", Kind.SECONDARY) { PolicyStore.stopPreview(this@MainActivity); toast("הניסיון הסתיים"); refreshCurrent() })
+            return@apply
+        }
+        addView(body("החסימות של $name (תוכן, אתרים, אפליקציות ומילים) יפעלו בטלפון הזה לזמן קצר, כדי לראות שהכול עובד. מגבלות זמן ונעילה לא יופעלו אצלך.", size = 13f))
+        addView(row().apply {
+            listOf(5, 15, 30).forEach { m ->
+                addView(button("$m דק׳", Kind.SECONDARY) { startTrial(c, m) }
+                    .compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
+            }
+        })
+    }
+
+    private fun startTrial(c: JSONObject, minutes: Int) {
+        if (PolicyStore.isManaged(this)) return toast("אפשר לנסות רק בטלפון של ההורה")
+        PolicyStore.startPreview(this, c.optString("name"), c.optJSONObject("settings") ?: JSONObject(), minutes)
+        if (!VeilaAccessibilityService.running) {
+            toast("כדי שהחסימה תפעל בטלפון הזה, מפעילים את Veila פעם אחת בהגדרות הנגישות")
+            go(::enableService)
+        } else {
+            toast("🧪 הניסיון התחיל ל-$minutes דקות")
+            refreshCurrent()
+        }
+    }
+
     private fun childScreen(id: String) {
         val c = childJson(id) ?: return parentHome()
         val now = System.currentTimeMillis()
@@ -1097,6 +1168,8 @@ class MainActivity : Activity() {
                     addView(ring(if (limit > 0) used.toFloat() / limit else 0f, minutesText(used), if (limit > 0) "מתוך ${minutesText(limit)}" else "היום", 96))
                 })
             })
+            protectionStatus(c)?.let { addView(it) }
+            addView(tryOnMyPhoneCard(c))
             val lock = c.optLong("lock_until"); val pass = c.optLong("pass_until")
             addView(card().apply {
                 addView(title(when {

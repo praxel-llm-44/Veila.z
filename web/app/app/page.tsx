@@ -214,7 +214,7 @@ function ChildrenGrid({ list, now, onOpen, onAdded, onPatch, onError }: {
                 <div>
                   <h3>{c.name}</h3>
                   <div className="muted small">
-                    {c.devices.length === 0 ? "עוד לא חובר מכשיר" : <><span className={`dot ${on ? "on" : ""}`} /> {on ? `${on} מחוברים` : `${c.devices.length} מכשירים`}</>}
+                    {c.devices.length === 0 ? <span className="warn-text">⚠ לא מחובר: עוד לא חוסם כלום</span> : <><span className={`dot ${on ? "on" : ""}`} /> {on ? `${on} מחוברים` : `${c.devices.length} מכשירים`}</>}
                   </div>
                 </div>
               </div>
@@ -398,6 +398,24 @@ function ChildView({ c, now, self, onBack, onPatch, onReload, onError }: {
           <span>{limit ? `מתוך ${minutes(limit)}` : "היום"}</span>
         </div>
       </div>
+
+      {!self && c.devices.length === 0 && (
+        <div className="notice glass warn-box" role="status">
+          <div>
+            <b>⚠ הטלפון של {c.name} עוד לא מחובר</b>
+            <p className="small">ההגדרות שקבעתם לא חוסמות כלום עד שמחברים את הטלפון של {c.name}: מתקינים שם את Veila ומקלידים את הקוד.</p>
+          </div>
+          <button className="btn btn-primary small-btn" onClick={() => setConnect(true)}>📱 חבר את הטלפון</button>
+        </div>
+      )}
+      {c.devices.some((d) => d.platform === "android" && d.report.service_on === false) && (
+        <div className="notice glass warn-box" role="alert">
+          <div>
+            <b>⚠ Veila כבויה בטלפון של {c.name}</b>
+            <p className="small">בלי ההפעלה בהגדרות הנגישות אין חסימה. בטלפון: הגדרות ← נגישות ← אפליקציות מותקנות ← Veila ← הפעלה.</p>
+          </div>
+        </div>
+      )}
 
       {c.pending && (
         <div className="notice glass">

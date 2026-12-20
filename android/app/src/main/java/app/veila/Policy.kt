@@ -221,6 +221,10 @@ object PolicyStore {
     const val KEY_REQUESTS = "requests"
     const val KEY_PENDING_MANAGE = "pending_manage"
     const val KEY_PENDING_PIN = "pending_pin"
+    /** A parent trying a child's settings on their own phone, for a few minutes. */
+    const val KEY_PREVIEW_UNTIL = "preview_until"
+    const val KEY_PREVIEW_SETTINGS = "preview_settings"
+    const val KEY_PREVIEW_NAME = "preview_name"
 
     fun isManaged(ctx: Context) = !prefs(ctx).getString(KEY_DEVICE_TOKEN, null).isNullOrEmpty()
 
@@ -231,7 +235,33 @@ object PolicyStore {
 
     fun filterPaused(ctx: Context) = prefs(ctx).getLong(KEY_FREE_UNTIL, 0) > System.currentTimeMillis()
 
-    fun blockColor(ctx: Context): String = prefs(ctx).getString(KEY_BLOCK_COLOR, "black") ?: "black"
+    fun blockColor(ctx: Context): String =
+        previewSettings(ctx)?.optString("block_color")?.takeIf { it in setOf("black", "gray", "white") }
+            ?: prefs(ctx).getString(KEY_BLOCK_COLOR, "black") ?: "black"
+
+    /** The trial on a parent's own phone is on (never on a paired child's or self device). */
+    fun previewActive(ctx: Context, now: Long = System.currentTimeMillis()) =
+        !isManaged(ctx) && prefs(ctx).getLong(KEY_PREVIEW_UNTIL, 0) > now
+
+    fun previewUntil(ctx: Context) = prefs(ctx).getLong(KEY_PREVIEW_UNTIL, 0)
+    fun previewName(ctx: Context) = prefs(ctx).getString(KEY_PREVIEW_NAME, "").orEmpty()
+
+    private fun previewSettings(ctx: Context): JSONObject? =
+        if (!previewActive(ctx)) null
+        else runCatching { JSONObject(prefs(ctx).getString(KEY_PREVIEW_SETTINGS, "{}")!!) }.getOrNull()
+
+    /** Applies a child's settings ([settings] as the server sends them) to this phone for [minutes]. */
+    fun startPreview(ctx: Context, name: String, settings: JSONObject, minutes: Int, now: Long = System.currentTimeMillis()) {
+        prefs(ctx).edit()
+            .putString(KEY_PREVIEW_SETTINGS, settings.toString())
+            .putString(KEY_PREVIEW_NAME, name)
+            .putLong(KEY_PREVIEW_UNTIL, now + minutes * 60_000L)
+            .apply()
+    }
+
+    fun stopPreview(ctx: Context) {
+        prefs(ctx).edit().remove(KEY_PREVIEW_UNTIL).remove(KEY_PREVIEW_SETTINGS).remove(KEY_PREVIEW_NAME).apply()
+    }
 
     fun hasPin(ctx: Context) = !prefs(ctx).getString(KEY_PIN_HASH, null).isNullOrEmpty()
 
@@ -272,7 +302,8 @@ object PolicyStore {
     fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun load(ctx: Context): Policy =
-        prefs(ctx).getString(KEY_POLICY, null)?.let {
+        previewSettings(ctx)?.let { s -> runCatching { Policy.fromJson(s.optJSONObject("policy") ?: JSONObject()) }.getOrNull() }
+            ?: prefs(ctx).getString(KEY_POLICY, null)?.let {
             runCatching { Policy.fromJson(JSONObject(it)) }.getOrNull()
         } ?: Policy.DEFAULT
 
@@ -282,8 +313,10 @@ object PolicyStore {
 
     fun update(ctx: Context, change: (Policy) -> Policy) = save(ctx, change(load(ctx)))
 
-    fun blurStrength(ctx: Context) = prefs(ctx).getInt(KEY_BLUR, 70)
-    fun speed(ctx: Context) = prefs(ctx).getInt(KEY_SPEED, 2)
+    fun blurStrength(ctx: Context) = previewSettings(ctx)?.takeIf { it.has("blur") }?.optInt("blur", 70)?.coerceIn(0, 100)
+        ?: prefs(ctx).getInt(KEY_BLUR, 70)
+    fun speed(ctx: Context) = previewSettings(ctx)?.takeIf { it.has("speed") }?.optInt("speed", 2)?.coerceIn(0, 3)
+        ?: prefs(ctx).getInt(KEY_SPEED, 2)
 
     fun incrementBlocked(ctx: Context) {
         val p = prefs(ctx)
