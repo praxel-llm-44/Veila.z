@@ -91,7 +91,14 @@ class TestActivity : Activity() {
 
         setContentView(ScrollView(this).apply {
             setBackgroundColor(Ui.BG)
+            clipToPadding = false
             addView(root)
+            // Keep clear of the status bar and the phone's buttons (Android 15 draws edge to edge).
+            setOnApplyWindowInsetsListener { v, insets ->
+                val b = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.ime())
+                v.setPadding(0, b.top, 0, b.bottom)
+                insets
+            }
         })
     }
 

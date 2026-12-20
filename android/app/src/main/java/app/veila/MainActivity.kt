@@ -196,12 +196,20 @@ class MainActivity : Activity() {
                 setMargins(dp(14), 0, dp(14), 0)
             })
         }
-        root.setOnApplyWindowInsetsListener { _, insets ->
-            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-            scroll.setPadding(0, bars.top, 0, bars.bottom + if (bottom != null) dp(92) else 0)
-            (bottom?.layoutParams as? FrameLayout.LayoutParams)?.let { it.bottomMargin = bars.bottom + dp(10); bottom.layoutParams = it }
-            insets
+        // Android 15 draws apps under the status bar and the phone's own buttons: keep the
+        // content and the tab bar clear of them, also on screens added after the app opened.
+        fun fit(insets: WindowInsets) {
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+            val nav = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            scroll.setPadding(0, bars.top, 0, bars.bottom + if (bottom != null) dp(92) else dp(12))
+            (bottom?.layoutParams as? FrameLayout.LayoutParams)?.let { it.bottomMargin = nav.bottom + dp(10); bottom.layoutParams = it }
         }
+        root.setOnApplyWindowInsetsListener { _, insets -> fit(insets); insets }
+        window.decorView.rootWindowInsets?.let { fit(it) }
+        root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { v.rootWindowInsets?.let { fit(it) }; v.requestApplyInsets() }
+            override fun onViewDetachedFromWindow(v: View) {}
+        })
         nextContent = root
     }
 
