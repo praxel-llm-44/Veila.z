@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
+import { NavLinks } from "@/components/nav-links";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -27,12 +28,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <img src="/logo.png" alt="" />
               Veila
             </Link>
-            <div className="nav-links">
-              <Link href="/computer" className="hide-sm">למחשב</Link>
-              <Link href="/demo" className="hide-sm">הדגמה</Link>
-              <Link href="/login?mode=login">כניסה</Link>
-              <Link href="/app" className="nav-cta">החשבון שלי</Link>
-            </div>
+            <NavLinks />
           </nav>
         </div>
         {children}

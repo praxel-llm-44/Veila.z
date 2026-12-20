@@ -24,6 +24,7 @@ import android.widget.Toast
 import app.veila.Ui.body
 import app.veila.Ui.button
 import app.veila.Ui.card
+import app.veila.Ui.compact
 import app.veila.Ui.dp
 import app.veila.Ui.input
 import app.veila.Ui.label
@@ -170,7 +171,7 @@ class SettingsEditor(
                     android.app.TimePickerDialog(a, { _, h, m ->
                         change({ it.copy(bedtime = set(it.bedtime, h * 60 + m)) }, redraw = true)
                     }, minutes / 60, minutes % 60, true).show()
-                }.apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(a.dp(3), a.dp(4), a.dp(3), a.dp(4)) } }
+                }.compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(a.dp(3), a.dp(4), a.dp(3), a.dp(4)) } }
             times.addView(timeButton("מ-", bt.start) { b, v -> b.copy(start = v) })
             times.addView(timeButton("עד", bt.end) { b, v -> b.copy(end = v) })
             addView(times)

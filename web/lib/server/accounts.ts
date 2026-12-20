@@ -97,10 +97,15 @@ export async function setupAccount(user: AuthUser, name: string, type: "parent" 
     await db.update("profiles", `user_id=${eq(user.id)}`, { name });
     return;
   }
-  const [family] = await db.insert<{ id: string }>("families", { name: name ? `המשפחה של ${name}` : "" });
+  if (pin && !PIN_RE.test(pin)) throw new HttpError(400, "קוד הורה הוא 4 עד 8 ספרות");
+  // The parent code goes in with the family, so a failure leaves no half-made account behind.
+  const salt = pin ? randomBytes(8).toString("hex") : "";
+  const [family] = await db.insert<{ id: string }>("families", {
+    name: name ? `המשפחה של ${name}` : "",
+    ...(pin ? { pin_hash: pinHash(salt, pin), pin_salt: salt } : {}),
+  });
   await db.upsert("profiles", { user_id: user.id, name, account_type: type, family_id: family.id });
   await db.insert("family_members", { family_id: family.id, user_id: user.id, role: "owner" });
-  if (pin) await setPin(family.id, pin);
   if (type === "self") {
     await db.insert("children", { family_id: family.id, name: name || "אני", kind: "self", color: COLORS[0], settings: settingsFor("self") });
   }

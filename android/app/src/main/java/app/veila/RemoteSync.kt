@@ -63,6 +63,71 @@ object RemoteSync {
         ))
     }
 
+    /**
+     * Like [manage] for time, lock and filter pause, but also works with no internet: the change
+     * applies on this device at once and is sent to the server on the next sync. Returns true when
+     * the server already has it, false when it was saved here to send later.
+     */
+    fun manageOrQueue(ctx: Context, pin: String, minutes: Map<String, Int>, now: Long = System.currentTimeMillis()): Boolean {
+        val body = JSONObject().apply { minutes.forEach { (k, v) -> put(k, v) } }
+        try {
+            manage(ctx, pin, body)
+            return true
+        } catch (e: Account.ApiError) {
+            if (e.status != 0) throw e
+        }
+        val prefs = PolicyStore.prefs(ctx)
+        val queue = runCatching { JSONObject(prefs.getString(PolicyStore.KEY_PENDING_MANAGE, "{}")!!) }.getOrDefault(JSONObject())
+        val edit = prefs.edit()
+        fun until(m: Int) = if (m > 0) now + m * 60_000L else 0L
+        minutes["lock_minutes"]?.let { m ->
+            edit.putLong(PolicyStore.KEY_LOCK_UNTIL, until(m)); queue.put("lock_until", until(m))
+            // The server ends extra time when it locks (and the reverse), so only one is sent.
+            if (m > 0) { edit.putLong(PolicyStore.KEY_PASS_UNTIL, 0); queue.remove("pass_until") }
+        }
+        minutes["pass_minutes"]?.let { m ->
+            val base = maxOf(now, prefs.getLong(PolicyStore.KEY_PASS_UNTIL, 0))
+            val u = if (m > 0) base + m * 60_000L else 0L
+            edit.putLong(PolicyStore.KEY_PASS_UNTIL, u); queue.put("pass_until", u)
+            if (m > 0) { edit.putLong(PolicyStore.KEY_LOCK_UNTIL, 0); queue.remove("lock_until") }
+        }
+        minutes["free_minutes"]?.let { m -> edit.putLong(PolicyStore.KEY_FREE_UNTIL, until(m)); queue.put("free_until", until(m)) }
+        edit.putString(PolicyStore.KEY_PENDING_MANAGE, queue.toString())
+            // Kept only until the next successful sync, on the child's own device.
+            .putString(PolicyStore.KEY_PENDING_PIN, pin)
+            .apply()
+        return false
+    }
+
+    /** True while parent changes made with no internet wait to reach the server. */
+    fun hasQueued(ctx: Context) = PolicyStore.prefs(ctx).getString(PolicyStore.KEY_PENDING_MANAGE, null) != null
+
+    /** Sends parent changes made offline. Kept when there is still no internet; dropped if the code changed meanwhile. */
+    internal fun flushQueue(ctx: Context, now: Long = System.currentTimeMillis(), send: (JSONObject) -> Unit = { b ->
+        manage(ctx, PolicyStore.prefs(ctx).getString(PolicyStore.KEY_PENDING_PIN, "").orEmpty(), b)
+    }) {
+        val prefs = PolicyStore.prefs(ctx)
+        val raw = prefs.getString(PolicyStore.KEY_PENDING_MANAGE, null) ?: return
+        val q = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+        fun left(u: Long) = ((u - now + 59_999) / 60_000).toInt()
+        try {
+            for ((key, field) in listOf("lock_until" to "lock_minutes", "free_until" to "free_minutes", "pass_until" to "pass_minutes")) {
+                if (!q.has(key)) continue
+                val u = q.optLong(key)
+                when {
+                    u == 0L -> send(JSONObject().put(field, 0))
+                    u <= now -> Unit // already over
+                    field == "pass_minutes" -> { send(JSONObject().put(field, 0)); send(JSONObject().put(field, left(u).coerceAtMost(24 * 60))) }
+                    else -> send(JSONObject().put(field, left(u).coerceAtMost(if (field == "lock_minutes") 7 * 24 * 60 else 24 * 60)))
+                }
+            }
+        } catch (e: Account.ApiError) {
+            if (e.status == 0 || e.status >= 500) throw e
+            // 403/409/429: the code was changed or blocked: the parent's newer state wins.
+        }
+        prefs.edit().remove(PolicyStore.KEY_PENDING_MANAGE).remove(PolicyStore.KEY_PENDING_PIN).apply()
+    }
+
     /** The block screen: asks the parent to allow something ("time", "site", "app", "content"). */
     fun sendRequest(ctx: Context, kind: String, target: String): JSONObject {
         val token = PolicyStore.prefs(ctx).getString(PolicyStore.KEY_DEVICE_TOKEN, null) ?: throw SyncError("unpaired")
@@ -84,6 +149,8 @@ object RemoteSync {
             .remove(PolicyStore.KEY_PIN_HASH)
             .remove(PolicyStore.KEY_PIN_SALT)
             .remove(PolicyStore.KEY_REQUESTS)
+            .remove(PolicyStore.KEY_PENDING_MANAGE)
+            .remove(PolicyStore.KEY_PENDING_PIN)
             .apply()
     }
 
@@ -91,6 +158,12 @@ object RemoteSync {
     fun sync(ctx: Context) {
         val prefs = PolicyStore.prefs(ctx)
         val token = prefs.getString(PolicyStore.KEY_DEVICE_TOKEN, null) ?: return
+        try {
+            flushQueue(ctx)
+        } catch (e: Account.ApiError) {
+            if (e.status == 401) { unpairLocally(ctx); throw SyncError("unpaired") }
+            throw SyncError(e.message ?: "אין חיבור לאינטרנט")
+        }
         val usage = JSONObject()
         UsageTracker.snapshot(ctx).forEach { (pkg, secs) ->
             if (secs >= 60) usage.put(label(ctx, pkg), usage.optInt(label(ctx, pkg)) + secs / 60)

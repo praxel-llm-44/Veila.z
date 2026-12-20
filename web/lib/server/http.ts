@@ -12,6 +12,9 @@ export const cors = {
 
 export const preflight = () => new Response(null, { status: 204, headers: cors });
 
+/** Supabase answers like this when a migration (new column or table) was not run yet. */
+export const SCHEMA_MISSING = /PGRST20[45]|schema cache|does not exist|42P01|42703/;
+
 export async function handle(fn: () => Promise<Response>) {
   try {
     return await fn();
@@ -20,6 +23,8 @@ export async function handle(fn: () => Promise<Response>) {
     if (e instanceof ConfigError) return json({ error: "השרת עוד לא חובר למסד הנתונים" }, 503);
     if (e && typeof e === "object" && "issues" in e) return json({ error: "נתונים לא תקינים" }, 400);
     console.error(e);
+    if (e instanceof Error && SCHEMA_MISSING.test(e.message))
+      return json({ error: "מסד הנתונים עוד לא עודכן לגרסה החדשה. צריך להריץ את קובץ העדכון (SQL) ב-Supabase." }, 503);
     return json({ error: "שגיאת שרת, נסו שוב" }, 500);
   }
 }

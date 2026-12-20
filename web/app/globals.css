@@ -388,3 +388,11 @@ body { min-height: 100vh; overflow-x: hidden; }
 .block-preview.white { background: #f6f7f5; color: #14181b; }
 .block-preview .bp-btn { background: var(--lime); color: #0b0f05; border-radius: 999px; padding: 8px 18px; font-weight: 700; font-size: 14px; }
 .block-preview .bp-link { font-size: 13px; opacity: .8; text-decoration: underline; }
+.warn-text { color: #ffb547; }
+
+/* Parent code fields: side by side on wide screens, one under the other on phones. */
+.pin-setup .row.nowrap > .input, #pin .row.nowrap > .input { flex: 1 1 0; min-width: 0; }
+@media (max-width: 640px) {
+  .pin-setup .row.nowrap, #pin .row.nowrap { flex-direction: column; align-items: stretch; }
+  .pin-setup .row.nowrap > *, #pin .row.nowrap > * { width: 100%; max-width: none !important; margin: 0; }
+}

@@ -46,8 +46,13 @@ type TokenRes = { access_token: string; refresh_token: string; expires_in: numbe
 function save(t: TokenRes): AuthSession {
   const s = { access_token: t.access_token, refresh_token: t.refresh_token, expires_at: Date.now() + t.expires_in * 1000, email: t.user?.email ?? "" };
   localStorage.setItem(STORE, JSON.stringify(s));
+  authChanged();
   return s;
 }
+
+/** Tells the page header to switch between "sign in" and the account links. */
+export const AUTH_EVENT = "veila-auth";
+const authChanged = () => window.dispatchEvent(new Event(AUTH_EVENT));
 
 export function storedSession(): AuthSession | null {
   try {
@@ -98,6 +103,7 @@ export async function validSession(): Promise<AuthSession | null> {
     .then(save)
     .catch(() => {
       localStorage.removeItem(STORE);
+      authChanged();
       return null;
     })
     .finally(() => (refreshing = null));
@@ -107,6 +113,7 @@ export async function validSession(): Promise<AuthSession | null> {
 export async function signOut() {
   const s = storedSession();
   localStorage.removeItem(STORE);
+  authChanged();
   if (s) await auth("logout", {}, s.access_token).catch(() => {});
 }
 

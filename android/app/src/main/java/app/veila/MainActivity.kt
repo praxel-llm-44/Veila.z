@@ -29,6 +29,7 @@ import app.veila.Ui.avatar
 import app.veila.Ui.body
 import app.veila.Ui.button
 import app.veila.Ui.card
+import app.veila.Ui.compact
 import app.veila.Ui.column
 import app.veila.Ui.dp
 import app.veila.Ui.input
@@ -405,10 +406,7 @@ class MainActivity : Activity() {
         next = button("המשך", Kind.PRIMARY) {
             if (setupType.isEmpty()) return@button toast("בחרו למי Veila")
             val pin = pin1.text.toString()
-            if (setupType == "parent") {
-                if (!PIN_RE.matches(pin)) return@button toast("קוד הורה: 4 עד 8 ספרות")
-                if (pin != pin2.text.toString()) return@button toast("הקודים לא זהים")
-            }
+            if (setupType == "parent") pinProblem(pin, pin2.text.toString())?.let { return@button toast(it) }
             val body = JSONObject().put("name", name.text.toString().trim()).put("account_type", setupType)
             if (setupType == "parent") body.put("pin", pin)
             busy(next, { Account.api(this@MainActivity, "POST", "/api/me", body) }) { m ->
@@ -480,7 +478,14 @@ class MainActivity : Activity() {
         } else {
             addView(body(if (PolicyStore.isChildDevice(this@MainActivity)) "המכשיר מחובר להורה ומוגן." else "Veila פעילה במכשיר הזה.").apply { gravity = Gravity.CENTER })
         }
-        addView(button(if (on) "המשך" else "אעשה את זה אחר כך", if (on) Kind.PRIMARY else Kind.SECONDARY) {
+        if (PolicyStore.isChildDevice(this@MainActivity)) {
+            addView(card(16).apply {
+                addView(title("👨‍👩‍👧 ההורה עדיין מחזיק את הטלפון?", 15f))
+                addView(body("אפשר להגדיר עכשיו מהטלפון הזה עם קוד ההורה, או לסיים ולהמשיך לנהל הכול מהטלפון שלכם.", size = 13f))
+                addView(button("⚙ להגדיר מהטלפון הזה (קוד הורה)", Kind.SECONDARY) { askKind = ""; askTarget = ""; sentRequestId = ""; replace(::childLock); go(::askParent) })
+            })
+        }
+        addView(button(if (PolicyStore.isChildDevice(this@MainActivity)) "✔ סיום · מסירה לילד" else if (on) "המשך" else "אעשה את זה אחר כך", if (on) Kind.PRIMARY else Kind.SECONDARY) {
             when {
                 PolicyStore.isChildDevice(this@MainActivity) -> replace(::childLock)
                 stack.size > 1 -> onBackPressed()
@@ -703,12 +708,26 @@ class MainActivity : Activity() {
         val prefs = PolicyStore.prefs(this)
         val childId = prefs.getString(PolicyStore.KEY_CHILD_ID, "").orEmpty()
         val childName = prefs.getString(PolicyStore.KEY_CHILD_NAME, "").orEmpty().ifEmpty { "הילד" }
-        fun act(body: JSONObject, done: String) = bg({ parentCall(body); RemoteSync.sync(this) }) { toast(done); refreshCurrent() }
+        fun act(body: JSONObject, done: String) {
+            val pin = parentPin
+            val minutes = body.keys().asSequence().associateWith { body.getInt(it) }
+            bg({
+                if (pin != null) RemoteSync.manageOrQueue(this, pin, minutes).also { online -> if (online) runCatching { RemoteSync.sync(this) } }
+                else { parentCall(body); runCatching { RemoteSync.sync(this) }; true }
+            }) { online ->
+                toast(if (online) done else "$done · נשמר במכשיר, יישלח כשיחזור האינטרנט")
+                refreshCurrent()
+            }
+        }
 
         screen {
-            addView(pill("🔓 מצב הורה פעיל ל-10 דקות"))
+            addView(row().apply {
+                addView(pill("🔓 מצב הורה · נסגר לבד אחרי 10 דקות"), LinearLayout.LayoutParams(0, -2, 1f))
+            })
             addView(title("שלום${if (parentName.isNotEmpty()) " $parentName" else ""}", 28f))
-            addView(body("המכשיר של $childName"))
+            addView(body("אתם במכשיר של $childName. כל שינוי כאן חל מיד על המכשיר הזה."))
+            addView(button("🚪 יציאה ממצב הורה · החזרת המכשיר ל$childName", Kind.SECONDARY) { endParentMode() })
+            if (RemoteSync.hasQueued(this@MainActivity)) addView(body("📴 יש שינויים שנשמרו בלי אינטרנט. הם יישלחו לשרת כשהחיבור יחזור.", Ui.AMBER, 13f))
             val now = System.currentTimeMillis()
             val lock = prefs.getLong(PolicyStore.KEY_LOCK_UNTIL, 0)
             val pass = prefs.getLong(PolicyStore.KEY_PASS_UNTIL, 0)
@@ -719,7 +738,7 @@ class MainActivity : Activity() {
                 addView(row().apply {
                     listOf(15, 30, 60).forEach { m ->
                         addView(button("+$m דק׳", Kind.PRIMARY) { act(JSONObject().put("pass_minutes", m), "ניתנו עוד $m דקות") }
-                            .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
+                            .compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
                     }
                 })
                 if (pass > now) addView(button("סיים את הזמן הנוסף", Kind.GHOST) { act(JSONObject().put("pass_minutes", 0), "הזמן הנוסף בוטל") })
@@ -731,7 +750,7 @@ class MainActivity : Activity() {
                 else addView(row().apply {
                     listOf(10, 30, 60).forEach { m ->
                         addView(button("$m דק׳", Kind.SECONDARY) { act(JSONObject().put("free_minutes", m), "הסינון הושהה ל-$m דקות") }
-                            .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
+                            .compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
                     }
                 })
             })
@@ -743,14 +762,14 @@ class MainActivity : Activity() {
                 } else addView(row().apply {
                     listOf(30 to "חצי שעה", 60 to "שעה", 720 to "עד הבוקר").forEach { (m, t) ->
                         addView(button(t, Kind.SECONDARY) { act(JSONObject().put("lock_minutes", m), "המכשיר ננעל") }
-                            .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
+                            .compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
                     }
                 })
             })
             addView(button("⚙ עריכת ההגדרות של $childName", Kind.SECONDARY) { go { editorScreen(childId, childName, onDevice = true) } })
             addView(button("בדיקת מערכת", Kind.GHOST) { startActivity(Intent(this@MainActivity, TestActivity::class.java)) })
             addView(button("הגדרות נגישות", Kind.GHOST) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
-            addView(button("סיום מצב הורה", Kind.PRIMARY) { endParentMode() })
+            addView(button("🚪 יציאה ממצב הורה", Kind.PRIMARY) { endParentMode() })
             addView(body("כדי לנתק את המכשיר לגמרי: מהאפליקציה בטלפון של ההורה או מהאתר.", size = 12f).apply { gravity = Gravity.CENTER })
         }
     }
@@ -826,9 +845,9 @@ class MainActivity : Activity() {
                     val opts = if (kind == "site" || kind == "app") listOf(0) else listOf(15, 30, 60)
                     opts.forEach { min ->
                         addView(button(if (min == 0) "✔ אשר" else "✔ $min דק׳", Kind.PRIMARY) { answer(true, if (min == 0) 30 else min) }
-                            .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) } })
+                            .compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) } })
                     }
-                    addView(button("✕", Kind.GHOST) { answer(false) }.apply { layoutParams = LinearLayout.LayoutParams(dp(56), -2).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) } })
+                    addView(button("✕", Kind.GHOST) { answer(false) }.compact().apply { layoutParams = LinearLayout.LayoutParams(dp(56), -2).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) } })
                 })
             }
         }
@@ -836,21 +855,33 @@ class MainActivity : Activity() {
 
     /** Sets or changes the family's parent code. */
     private fun changePin(has: Boolean) {
-        val box = column(20).apply { setPadding(dp(22), dp(10), dp(22), 0) }
+        val box = column(12).apply { setPadding(dp(22), dp(10), dp(22), 0) }
         box.addView(body("4–8 ספרות. מקלידים אותו בטלפון של הילד כשהוא נחסם.", size = 13f))
         val p1 = pinInput("קוד חדש"); val p2 = pinInput("שוב, לאימות")
-        box.addView(p1); box.addView(p2)
-        AlertDialog.Builder(this).setTitle(if (has) "החלפת קוד הורה" else "קוד הורה")
+        val msg = body("", size = 13f).apply { setTextColor(Ui.RED); visibility = View.GONE }
+        box.addView(p1); box.addView(p2); box.addView(msg)
+        val dlg = AlertDialog.Builder(this).setTitle(if (has) "החלפת קוד הורה" else "קוד הורה")
             .setView(box)
-            .setPositiveButton("שמור") { _, _ ->
-                val pin = p1.text.toString()
-                when {
-                    !PIN_RE.matches(pin) -> toast("קוד הורה: 4 עד 8 ספרות")
-                    pin != p2.text.toString() -> toast("הקודים לא זהים")
-                    else -> bg({ Account.api(this, "POST", "/api/me", JSONObject().put("pin", pin)) }) { me = it; toast("✔ קוד ההורה נשמר"); refreshCurrent() }
-                }
-            }
+            .setPositiveButton("שמור", null)
             .setNegativeButton("ביטול", null).show()
+        val save = dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+        fun fail(t: String) { msg.text = t; msg.visibility = View.VISIBLE }
+        save.setOnClickListener {
+            val pin = p1.text.toString()
+            when (val err = pinProblem(pin, p2.text.toString())) {
+                null -> {
+                    save.isEnabled = false; msg.visibility = View.GONE
+                    bg({ Account.api(this, "POST", "/api/me", JSONObject().put("pin", pin)) }, { m ->
+                        if (m.optJSONObject("family")?.optBoolean("has_pin") != true) {
+                            save.isEnabled = true; fail("הקוד לא נשמר בשרת. נסו שוב בעוד רגע.")
+                        } else {
+                            me = m; dlg.dismiss(); toast("✔ קוד ההורה נשמר"); refreshCurrent()
+                        }
+                    }) { e -> save.isEnabled = true; fail(e.message ?: "השמירה נכשלה") }
+                }
+                else -> fail(err)
+            }
+        }
     }
 
     private fun tabBar(tabs: List<Pair<String, String>>) = row(Gravity.CENTER).apply {
@@ -1014,13 +1045,14 @@ class MainActivity : Activity() {
                 setOnClickListener { copy(code); toast("הקוד הועתק") }
             })
             holder.addView(body("בתוקף עד ${java.text.SimpleDateFormat("EEE HH:mm", java.util.Locale("he")).format(java.util.Date(r.optLong("expires_at")))} · לשימוש אחד", size = 12f).apply { gravity = Gravity.CENTER })
-            holder.addView(linkText("🔄 צור קוד חדש (הקוד הקודם יבוטל)") { refreshCurrent() })
-            holder.addView(button("📤 שלח קישור התקנה", Kind.PRIMARY) {
+            holder.addView(button("📋 העתק קוד", Kind.PRIMARY) { copy("${code.take(4)}-${code.drop(4)}"); toast("✔ הקוד הועתק") })
+            holder.addView(button("📤 שליחה בוואטסאפ / מייל", Kind.SECONDARY) {
                 val text = "היי $name! כדי לחבר את המכשיר ל-Veila: פותחים את הקישור $link ומתקינים את האפליקציה. אחר כך לוחצים \"הגדרת מכשיר ילד\" ומקלידים את הקוד $code"
                 startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(Intent.EXTRA_SUBJECT, "התקנת Veila").putExtra(Intent.EXTRA_TEXT, text), "שליחה במייל או בהודעה"))
             })
-            holder.addView(button("העתק קוד", Kind.SECONDARY) { copy(code); toast("הקוד הועתק") })
+            holder.addView(button("🔗 העתק קישור התקנה", Kind.GHOST) { copy(link); toast("✔ הקישור הועתק") })
+            holder.addView(linkText("🔄 צור קוד חדש (הקוד הקודם יבוטל)") { refreshCurrent() })
             holder.addView(card(16).apply {
                 addView(title("💻 מחשב?", 15f))
                 addView(body("מתקינים את התוסף של Veila ל-Chrome/Edge מהאתר, לוחצים על הסמל ומקלידים את אותו קוד.", size = 13f))
@@ -1068,7 +1100,7 @@ class MainActivity : Activity() {
                 addView(row().apply {
                     listOf(15, 30, 60).forEach { m ->
                         addView(button("+$m דק׳", Kind.PRIMARY) { act(JSONObject().put("pass_minutes", m), "ניתנו עוד $m דקות ל$name") }
-                            .apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
+                            .compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
                     }
                 })
                 if (lock > now) addView(button("🔓 שחרר נעילה", Kind.SECONDARY) { act(JSONObject().put("lock_minutes", 0), "הנעילה שוחררה") })
@@ -1530,6 +1562,16 @@ class MainActivity : Activity() {
         const val EXTRA_REQUEST_TARGET = "request_target"
         private const val PARENT_UNLOCK_MS = 10 * 60_000L
         private val PIN_RE = Regex("^\\d{4,8}$")
+        /** Why a new parent code can't be saved, or null when it can. */
+        fun pinProblem(pin: String, again: String): String? = when {
+            pin.isEmpty() -> "הקלידו קוד הורה"
+            !pin.all { it in '0'..'9' } -> "קוד הורה: ספרות בלבד"
+            pin.length < 4 -> "קוד הורה: לפחות 4 ספרות"
+            pin.length > 8 -> "קוד הורה: עד 8 ספרות"
+            again.isEmpty() -> "הקלידו את הקוד פעם נוספת לאימות"
+            pin != again -> "הקודים לא זהים"
+            else -> null
+        }
         private val REQUEST_TEXT = mapOf("time" to "עוד זמן", "site" to "אתר", "app" to "אפליקציה", "content" to "תוכן")
         private val REQUEST_VERB = mapOf("time" to "מבקש עוד זמן", "site" to "מבקש לפתוח אתר", "app" to "מבקש לפתוח אפליקציה", "content" to "מבקש לראות תוכן שנחסם")
     }

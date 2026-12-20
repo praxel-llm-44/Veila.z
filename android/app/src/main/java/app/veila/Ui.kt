@@ -146,6 +146,15 @@ object Ui {
         pressable()
     }
 
+    /** For buttons side by side in a row: one line, tighter padding, text shrinks to fit. */
+    fun Button.compact(): Button = apply {
+        maxLines = 1
+        minHeight = context.dp(48)
+        textSize = 15f
+        setPadding(context.dp(6), context.dp(8), context.dp(6), context.dp(8))
+        setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+    }
+
     /** A small rounded label, e.g. "🔒 נעול עד 20:00". */
     fun Context.pill(text: String, color: Int = LIME) = TextView(this).apply {
         this.text = text

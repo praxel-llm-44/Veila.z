@@ -219,6 +219,8 @@ object PolicyStore {
     const val KEY_BLOCK_COLOR = "block_color"
     /** The device's recent requests to the parent, as a JSON array from the server. */
     const val KEY_REQUESTS = "requests"
+    const val KEY_PENDING_MANAGE = "pending_manage"
+    const val KEY_PENDING_PIN = "pending_pin"
 
     fun isManaged(ctx: Context) = !prefs(ctx).getString(KEY_DEVICE_TOKEN, null).isNullOrEmpty()
 

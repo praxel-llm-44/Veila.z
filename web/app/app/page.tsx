@@ -51,6 +51,10 @@ export default function AppPage() {
   const [tab, setTab] = useState<Tab>("home");
   const [open, setOpen] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [dbOld, setDbOld] = useState(false);
+  useEffect(() => {
+    fetch("/api/health").then((r) => r.json()).then((h) => setDbOld(h?.db?.up_to_date === false)).catch(() => {});
+  }, []);
 
   const fail = useCallback(
     (e: unknown) => {
@@ -112,6 +116,7 @@ export default function AppPage() {
         </nav>
       </header>
       {error && <p className="err">{error}</p>}
+      {dbOld && <p className="err" role="alert">⚠ מסד הנתונים עוד לא עודכן לגרסה הזו, ולכן קוד הורה ובקשות מהילד לא יישמרו. צריך להריץ את קובץ העדכון (SQL) ב-Supabase.</p>}
 
       {tab === "home" && !self && <Requests list={me.requests ?? []} onDone={load} onError={fail} />}
       {tab === "home" && !self && me.family && !me.family.has_pin && (
@@ -138,12 +143,14 @@ function Setup({ email, onDone, onError }: { email: string; onDone: (m: Me) => v
   const [pin, setPin] = useState("");
   const [pin2, setPin2] = useState("");
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
   const pinReady = type !== "parent" || (PIN_OK.test(pin) && pin === pin2);
   async function go() {
-    setBusy(true);
+    setBusy(true); setErr("");
     try {
       onDone(await api<Me>("/api/me", { method: "POST", body: { name, account_type: type, ...(type === "parent" ? { pin } : {}) } }));
     } catch (e) {
+      setErr(e instanceof Error ? e.message : "משהו השתבש, נסו שוב");
       onError(e);
       setBusy(false);
     }
@@ -180,6 +187,7 @@ function Setup({ email, onDone, onError }: { email: string; onDone: (m: Me) => v
             {pin2.length >= 4 && pin !== pin2 && <p className="err small">הקודים לא זהים</p>}
           </div>
         )}
+        {err && <p className="err" role="alert">{err}</p>}
         <button className="btn btn-primary wide" disabled={!type || !pinReady || busy} onClick={go}>{busy ? <span className="spin" /> : "המשך"}</button>
       </div>
     </main>
@@ -305,7 +313,7 @@ function ConnectDevice({ child, onError }: { child: Pick<Child, "id" | "name">; 
   }, [child.id, onError, round]);
   const expired = code ? code.expires_at < Date.now() : false;
   const copy = (what: string, text: string) => {
-    navigator.clipboard.writeText(text);
+    navigator.clipboard?.writeText(text).catch(() => {});
     setCopied(what);
     setTimeout(() => setCopied(""), 2000);
   };
@@ -320,10 +328,11 @@ function ConnectDevice({ child, onError }: { child: Pick<Child, "id" | "name">; 
             {code.code.slice(0, 4)}-{code.code.slice(4)}
           </button>
           <p className="muted small center">
-            {copied === "code" ? "✔ הקוד הועתק" : expired ? "⚠ פג התוקף של הקוד" : `בתוקף עד ${new Date(code.expires_at).toLocaleString("he-IL", { weekday: "short", hour: "2-digit", minute: "2-digit" })} · לשימוש אחד`}
+            {expired ? "⚠ פג התוקף של הקוד. צרו קוד חדש." : `בתוקף עד ${new Date(code.expires_at).toLocaleString("he-IL", { weekday: "short", hour: "2-digit", minute: "2-digit" })} · לשימוש אחד`}
           </p>
           <div className="row center">
-            <button className="btn ghost small-btn" onClick={() => setRound((r) => r + 1)}>🔄 צור קוד חדש</button>
+            <button className="btn btn-primary" onClick={() => copy("code", `${code.code.slice(0, 4)}-${code.code.slice(4)}`)}>{copied === "code" ? "✔ הקוד הועתק" : "📋 העתק קוד"}</button>
+            <button className="btn ghost" onClick={() => setRound((r) => r + 1)}>🔄 צור קוד חדש</button>
           </div>
           <div className="row center">
             <a className="btn" href={`mailto:?subject=${encodeURIComponent("התקנת Veila")}&body=${encodeURIComponent(msg)}`}>✉️ שלח במייל</a>
@@ -561,35 +570,45 @@ function Profile({ me, onChange, onError }: { me: Me; onChange: (m: Me) => void;
   );
 }
 
-function PinPanel({ hasPin, onChange, onError }: { hasPin: boolean; onChange: (m: Me) => void; onError: (e: unknown) => void }) {
+function PinPanel({ hasPin, onChange }: { hasPin: boolean; onChange: (m: Me) => void; onError: (e: unknown) => void }) {
   const [pin, setPin] = useState("");
   const [pin2, setPin2] = useState("");
   const [done, setDone] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
   const ok = PIN_OK.test(pin) && pin === pin2;
   async function save() {
+    setBusy(true); setErr(""); setDone(false);
     try {
-      onChange(await api<Me>("/api/me", { method: "POST", body: { pin } }));
+      const m = await api<Me>("/api/me", { method: "POST", body: { pin } });
+      if (!m.family?.has_pin) throw new Error("הקוד לא נשמר בשרת. נסו שוב בעוד רגע.");
+      onChange(m);
       setPin(""); setPin2(""); setDone(true);
     } catch (e) {
-      onError(e);
+      setErr(e instanceof Error ? e.message : "השמירה נכשלה");
+    } finally {
+      setBusy(false);
     }
   }
   return (
     <div className="glass panel" id="pin">
       <h3>🔑 קוד הורה</h3>
+      <p className={`small ${hasPin ? "ok" : "warn-text"}`}>{hasPin ? "✔ קוד הורה מוגדר" : "⚠ עוד לא הוגדר קוד הורה"}</p>
       <p className="muted small">
-        {hasPin ? "✔ מוגדר. " : "⚠ עוד לא הוגדר. "}
         כשהטלפון של הילד נחסם, לוחצים שם &quot;קבלת רשות מההורה&quot; ומקלידים את הקוד: אפשר לתת עוד זמן, לשחרר חסימה או לשנות הגדרות ישר מהטלפון של הילד.
       </p>
       <div className="row nowrap">
         <input className="input" type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={pin}
-          onChange={(e) => { setPin(e.target.value.replace(/\D/g, "")); setDone(false); }} placeholder={hasPin ? "קוד חדש" : "קוד הורה (4–8 ספרות)"} aria-label="קוד הורה חדש" />
+          onChange={(e) => { setPin(e.target.value.replace(/\D/g, "")); setDone(false); setErr(""); }} placeholder={hasPin ? "קוד חדש" : "קוד הורה (4–8 ספרות)"} aria-label="קוד הורה חדש" />
         <input className="input" type="password" inputMode="numeric" autoComplete="new-password" maxLength={8} value={pin2}
-          onChange={(e) => setPin2(e.target.value.replace(/\D/g, ""))} placeholder="שוב, לאימות" aria-label="אימות קוד הורה" />
-        <button className="btn btn-primary" disabled={!ok} onClick={save}>{hasPin ? "החלף" : "שמור"}</button>
+          onChange={(e) => { setPin2(e.target.value.replace(/\D/g, "")); setErr(""); }} placeholder="שוב, לאימות" aria-label="אימות קוד הורה"
+          onKeyDown={(e) => e.key === "Enter" && ok && !busy && save()} />
+        <button className="btn btn-primary" disabled={!ok || busy} onClick={save}>{busy ? <span className="spin" /> : hasPin ? "החלף" : "שמור"}</button>
       </div>
+      {pin.length > 0 && pin.length < 4 && <p className="muted small">לפחות 4 ספרות</p>}
       {pin2.length >= 4 && pin !== pin2 && <p className="err small">הקודים לא זהים</p>}
-      {done && <p className="ok small">✔ הקוד נשמר. הוא יגיע למכשירים תוך כ-3 דקות.</p>}
+      {err && <p className="err small" role="alert">{err}</p>}
+      {done && <p className="ok small" role="status">✔ הקוד נשמר. הוא יגיע לטלפונים של הילדים בסנכרון הבא (עד כמה דקות).</p>}
     </div>
   );
 }
