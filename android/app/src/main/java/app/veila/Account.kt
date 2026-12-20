@@ -83,7 +83,7 @@ object Account {
 
     fun signOut(ctx: Context) {
         val s = session(ctx)
-        PolicyStore.prefs(ctx).edit().remove(PolicyStore.KEY_SESSION).remove(PolicyStore.KEY_ACCOUNT_TYPE).apply()
+        PolicyStore.prefs(ctx).edit().remove(PolicyStore.KEY_SESSION).remove(PolicyStore.KEY_ACCOUNT_TYPE).remove(KEY_ME_CACHE).apply()
         if (s != null) runCatching { auth("logout", JSONObject(), s.access) }
     }
 
@@ -101,7 +101,16 @@ object Account {
 
     /** Calls the Veila API as the signed-in user. Off the main thread. */
     fun api(ctx: Context, method: String, path: String, body: JSONObject? = null): JSONObject =
-        call(method, "$BASE$path", body, mapOf("Authorization" to "Bearer ${fresh(ctx).access}"))
+        call(method, "$BASE$path", body, mapOf("Authorization" to "Bearer ${fresh(ctx).access}")).also { r ->
+            // The account as last seen, so the app opens at once next time (then refreshes).
+            if (path == "/api/me" && r.has("user")) PolicyStore.prefs(ctx).edit().putString(KEY_ME_CACHE, r.toString()).apply()
+        }
+
+    const val KEY_ME_CACHE = "me_cache"
+
+    /** The account as last loaded, for an instant start. Null when signed out or never loaded. */
+    fun cachedMe(ctx: Context): JSONObject? =
+        if (!signedIn(ctx)) null else PolicyStore.prefs(ctx).getString(KEY_ME_CACHE, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
 
     /** Calls the Veila API with an explicit session (a parent on the child's phone). */
     fun apiAs(s: Session, method: String, path: String, body: JSONObject? = null): JSONObject =

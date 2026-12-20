@@ -323,3 +323,32 @@ object PolicyStore {
         p.edit().putInt(KEY_BLOCKED_COUNT, p.getInt(KEY_BLOCKED_COUNT, 0) + 1).apply()
     }
 }
+
+/**
+ * The "hidden" count shown to parents counts real things: each blocked picture, site, app,
+ * search or line of text once, not every time the screen is redrawn over it. The same thing
+ * seen again within [WINDOW_MS] is not counted again. Time limits and locks are not "hidden content".
+ */
+object HiddenCounter {
+    const val WINDOW_MS = 10 * 60_000L
+    private val seen = LinkedHashMap<String, Long>()
+
+    @Synchronized
+    fun shouldCount(id: String, now: Long, windowMs: Long = WINDOW_MS): Boolean {
+        val prev = seen[id]
+        if (prev != null && now - prev < windowMs) return false
+        seen[id] = now
+        if (seen.size > 2000) {
+            val it = seen.entries.iterator()
+            while (it.hasNext()) if (now - it.next().value >= windowMs) it.remove()
+        }
+        return true
+    }
+
+    fun count(ctx: android.content.Context, id: String, now: Long = System.currentTimeMillis()) {
+        if (shouldCount(id, now)) PolicyStore.incrementBlocked(ctx)
+    }
+
+    @Synchronized
+    fun reset() = seen.clear()
+}

@@ -488,7 +488,7 @@ function ChildView({ c, now, self, onBack, onPatch, onReload, onError }: {
       </div>
 
       <Editor
-        key={c.version + ":" + (c.pending ? 1 : 0)}
+        key={c.id}
         title="הגדרות"
         settings={c.pending ?? c.settings}
         apps={apps}

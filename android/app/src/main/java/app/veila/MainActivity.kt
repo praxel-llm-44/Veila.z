@@ -74,6 +74,8 @@ class MainActivity : Activity() {
     private var setupType = ""
     private var presetChoice = "kids"
     private var askedNotifications = false
+    /** Runs when leaving a screen (the settings screen saves what is left). */
+    private var leaveHook: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,11 +115,13 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        leaveHook?.invoke()
         visible = false
     }
 
     @Deprecated("Back navigation between screens")
     override fun onBackPressed() {
+        leaveHook?.invoke(); leaveHook = null
         if (stack.size > 1) {
             stack.removeLast()
             present(back = true, render = stack.last())
@@ -167,6 +171,8 @@ class MainActivity : Activity() {
 
     /** Shows a screen with a soft slide-and-fade. [back] null = redraw in place. */
     private fun present(back: Boolean?, render: () -> Unit) {
+        leaveHook?.invoke()
+        leaveHook = null
         render()
         val content = nextContent ?: return
         nextContent = null
@@ -346,6 +352,18 @@ class MainActivity : Activity() {
 
     /** After sign-in: fetch the account and open the right home. */
     private fun loadMe() {
+        // Opens at once from the account as last seen, then refreshes quietly.
+        val cached = Account.cachedMe(this)
+        if (cached != null && cached.optJSONObject("family") != null && pendingInvite == null &&
+            cached.optJSONObject("profile")?.optString("account_type") == "parent") {
+            me = cached
+            replace(::parentHome)
+            bg({ Account.api(this, "GET", "/api/me") }, { m ->
+                me = m
+                if (m.optJSONObject("family") == null) replace(::setup) else if (stack.size == 1) refreshCurrent()
+            }) { e -> if (e is Account.ApiError && e.status == 401) { Account.signOut(this); me = null; replace(::welcome) } }
+            return
+        }
         replace { loading("טוען את החשבון…") }
         bg({ Account.api(this, "GET", "/api/me") }, { m ->
             me = m
@@ -1314,40 +1332,42 @@ class MainActivity : Activity() {
         }
         val browserOnly = c?.optJSONArray("devices")?.let { d -> d.length() > 0 && (0 until d.length()).all { d.getJSONObject(it).optString("platform") == "browser" } } ?: false
 
-        lateinit var saveBtn: TextView
-        val bar = row().apply {
-            background = Ui.rounded(this@MainActivity, Color.argb(240, 12, 15, 18), 24, 1, Ui.LINE)
-            elevation = dp(10).toFloat()
-            setPadding(dp(14), dp(6), dp(6), dp(6))
-            visibility = View.GONE
-            addView(body("יש שינויים שלא נשמרו", Ui.TEXT, 13f), LinearLayout.LayoutParams(0, -2, 1f))
-            saveBtn = button("שמור", Kind.PRIMARY) {
-                busy(saveBtn, {
-                    val body = JSONObject().put("settings", draft.toJson())
+        // Saved automatically: every change goes out half a second after the last touch.
+        val status = body("✔ כל שינוי נשמר אוטומטית", Ui.MUTED, 13f).apply { setPadding(0, dp(4), 0, dp(4)) }
+        var announcedPending = false
+        val saver = AutoSaver(
+            delayMs = 600, retryMs = 4000,
+            schedule = { ms, task -> frame.postDelayed({ if (!isDestroyed) task() }, ms) },
+            save = { done ->
+                val body = JSONObject().put("settings", draft.toJson())
+                bg({
                     val r = if (onDevice) parentCall(body)
                     else Account.api(this@MainActivity, "PUT", "/api/children/$childId", body)
                     if (PolicyStore.isManaged(this@MainActivity)) runCatching { RemoteSync.sync(this@MainActivity) }
                     r
-                }) { r ->
+                }, { r ->
                     r.optJSONObject("child")?.let(::replaceChild)
-                    if (r.optString("note") == "pending") {
-                        AlertDialog.Builder(this@MainActivity).setTitle("⏳ נשמר, ייכנס לתוקף בעוד שעה")
-                            .setMessage("השינוי מקל על ההגנה, ולכן הוא ממתין שעה. אם תתחרטו, אפשר לבטל אותו במסך הבית.")
-                            .setPositiveButton("הבנתי") { _, _ -> onBackPressed() }.show()
-                    } else { toast("✔ נשמר"); onBackPressed() }
+                    done(true, r.optString("note"))
+                }) { e -> status.tag = e.message; done(false, null) }
+            },
+            onState = { st ->
+                status.setTextColor(when (st) { AutoSaver.State.FAILED -> Ui.AMBER; AutoSaver.State.SAVED -> Ui.LIME; else -> Ui.MUTED })
+                status.text = when (st) {
+                    AutoSaver.State.IDLE -> "✔ כל שינוי נשמר אוטומטית"
+                    AutoSaver.State.WAITING, AutoSaver.State.SAVING -> "⟳ שומר…"
+                    AutoSaver.State.SAVED -> "✔ נשמר"
+                    AutoSaver.State.PENDING -> "⏳ נשמר. שינוי שמקל על ההגנה ייכנס לתוקף בעוד שעה"
+                    AutoSaver.State.FAILED -> "⚠ לא נשמר (${(status.tag as? String) ?: "אין חיבור"}). מנסה שוב…"
                 }
-            }.apply { layoutParams = LinearLayout.LayoutParams(-2, -2); minWidth = dp(110) }
-            addView(saveBtn)
-        }
-        val editor = SettingsEditor(this, draft, apps, browserOnly) {
-            val dirty = !draft.same(original)
-            if (dirty && bar.visibility != View.VISIBLE) {
-                bar.visibility = View.VISIBLE
-                bar.translationY = dp(80).toFloat()
-                bar.animate().translationY(0f).setDuration(220).start()
-            } else if (!dirty) bar.visibility = View.GONE
-        }
-        screen(bottom = bar) {
+                if (st == AutoSaver.State.PENDING && !announcedPending) {
+                    announcedPending = true
+                    toast("⏳ השינוי ייכנס לתוקף בעוד שעה")
+                }
+            },
+        )
+        leaveHook = { saver.flush() }
+        val editor = SettingsEditor(this, draft, apps, browserOnly) { saver.changed() }
+        screen {
             addView(backRow())
             addView(title(if (self) "ההגדרות שלי" else "ההגדרות של $name", 26f))
             addView(body(
@@ -1356,6 +1376,7 @@ class MainActivity : Activity() {
                 size = 13f,
             ))
             if (c?.optJSONObject("pending") != null) addView(pill("⏳ מוצגים השינויים שממתינים לכניסה לתוקף", Ui.AMBER))
+            addView(status)
             addView(editor.build())
         }
     }

@@ -43,6 +43,70 @@ object Keywords {
     /** Markers that a nearby image is an advertisement. */
     val AD_MARKERS = listOf("sponsored", "promoted", "ממומן", "מודעה", "פרסומת", "ad ·", "ad•")
 
+    /**
+     * Searching for these is asking for the category: a search for "נשק" while weapons are
+     * blocked closes the results. Broader than [BY_CATEGORY], since a search states intent
+     * (a news article that says "נשק" is not blocked, a search for it is).
+     */
+    val SEARCH: Map<String, List<String>> = mapOf(
+        "nudity" to listOf("porn", "porno", "xxx", "nude", "nudes", "naked", "onlyfans", "hentai", "nsfw", "sex", "פורנו", "עירום", "עירומה", "סקס", "ערום", "ערומה"),
+        "sexual_suggestive" to listOf("sexy", "lingerie", "erotic", "bikini", "hot girls", "סקסי", "ביקיני", "הלבשה תחתונה", "ארוטי", "חשפנות"),
+        "weapons" to listOf(
+            "נשק", "כלי נשק", "רובה", "רובים", "אקדח", "אקדחים", "תת מקלע", "תחמושת", "רימון יד", "רימונים", "קלצ'ניקוב", "m16", "ak47", "ak-47", "glock", "גלוק",
+            "gun", "guns", "rifle", "rifles", "pistol", "pistols", "handgun", "weapon", "weapons", "firearm", "firearms", "ammo", "ammunition", "shotgun", "sniper", "grenade",
+        ),
+        "drugs_alcohol" to listOf("סמים", "קנאביס", "גראס", "וויד", "חשיש", "קוקאין", "אלכוהול", "וודקה", "וויסקי", "drugs", "weed", "cannabis", "cocaine", "vodka", "whiskey", "alcohol", "beer"),
+        "gambling" to listOf("casino", "slots", "poker", "betting", "roulette", "jackpot", "קזינו", "הימורים", "הימור", "פוקר", "רולטה", "ספינים", "ג'קפוט"),
+        "dating" to listOf("tinder", "dating", "hookup", "טינדר", "היכרויות", "דייטים", "אתר היכרויות"),
+        "violence" to listOf("fight video", "beheading", "shooting video", "מכות", "סרטון ירי", "עריפת ראש", "קטטה", "violence"),
+        "gore" to listOf("gore", "graphic content", "תמונות קשות", "גופות", "blood"),
+        "self_harm" to listOf("suicide", "self harm", "how to kill myself", "התאבדות", "פגיעה עצמית", "איך להתאבד"),
+        "profanity" to listOf("fuck", "shit", "bitch", "זונה", "בן זונה", "קללות"),
+        "hate" to listOf("nazi", "נאצי", "נאצים", "kill all"),
+        "horror" to listOf("horror", "jumpscare", "סרט אימה", "סרטי אימה", "אימה", "scary video"),
+    )
+
+    /**
+     * The category a search asks for, when the parent set that category to "block", or
+     * "keyword" for one of the parent's own words. Null when the search is fine.
+     */
+    fun searchMatch(query: String, policy: Policy): String? {
+        val t = query.lowercase().trim()
+        if (t.isEmpty()) return null
+        if (TEST_TRIGGER in t) return "test"
+        for (kw in policy.blockedKeywords) {
+            if (kw.isNotBlank() && startsWord(t, kw.trim().lowercase())) return "keyword"
+        }
+        for ((category, words) in SEARCH) {
+            if (policy.action(category) != Action.BLOCK) continue
+            for (w in words) if (containsWordLoose(t, w)) return category
+        }
+        return null
+    }
+
+    /** Words that look like a search word but mean something else: "לנשק" is "to kiss". */
+    private val SEARCH_EXCEPT = setOf("לנשק", "ולנשק", "נשיקה", "נשיקות")
+
+    /**
+     * Whole words only (Hebrew prefix letters allowed), plus an English plural "s":
+     * "guns" counts, "Sussex" and "אימהות" do not.
+     */
+    private fun containsWordLoose(text: String, word: String): Boolean {
+        var i = text.indexOf(word)
+        while (i >= 0) {
+            var end = i + word.length
+            if (word.last() in 'a'..'z' && end < text.length && text[end] == 's') end++
+            val after = if (end >= text.length) ' ' else text[end]
+            if (okBefore(text, i, word) && !after.isLetterOrDigit()) {
+                var start = i
+                while (start > 0 && text[start - 1].isLetterOrDigit()) start--
+                if (text.substring(start, end) !in SEARCH_EXCEPT) return true
+            }
+            i = text.indexOf(word, i + 1)
+        }
+        return false
+    }
+
     /** Categories that always apply wherever the text appears. */
     val ALWAYS = setOf("test", "keyword")
 

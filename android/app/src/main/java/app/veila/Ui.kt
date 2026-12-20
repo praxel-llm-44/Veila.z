@@ -195,7 +195,22 @@ class AuroraView(ctx: Context) : View(ctx) {
         duration = 40_000
         repeatCount = ValueAnimator.INFINITE
         interpolator = LinearInterpolator()
-        addUpdateListener { t = it.animatedValue as Float; invalidate() }
+        // The motion is slow: 15 frames a second is plenty and saves battery.
+        addUpdateListener {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - lastFrame >= 66) { lastFrame = now; t = it.animatedValue as Float; invalidate() }
+        }
+    }
+    private var lastFrame = 0L
+    private var shaders: List<Pair<RadialGradient, Float>> = emptyList()
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // Made once per size, then only moved: no new objects while animating.
+        shaders = blobs.map { (color, _, size) ->
+            val r = maxOf(w, h) * size * 0.6f
+            RadialGradient(0f, 0f, r.coerceAtLeast(1f), intArrayOf(Color.argb(70, Color.red(color), Color.green(color), Color.blue(color)), Color.TRANSPARENT), null, Shader.TileMode.CLAMP) to r
+        }
     }
 
     override fun onAttachedToWindow() { super.onAttachedToWindow(); anim.start() }
@@ -208,13 +223,15 @@ class AuroraView(ctx: Context) : View(ctx) {
     override fun onDraw(c: Canvas) {
         c.drawColor(Ui.BG)
         val w = width.toFloat(); val h = height.toFloat()
-        blobs.forEachIndexed { i, (color, pos, size) ->
+        blobs.forEachIndexed { i, (_, pos, _) ->
+            val (shader, r) = shaders.getOrNull(i) ?: return
             val phase = t + i * 2.1f
             val cx = w * pos.first + w * 0.12f * cos(phase)
             val cy = h * pos.second + h * 0.08f * sin(phase * 0.8f)
-            val r = maxOf(w, h) * size * 0.6f
-            paint.shader = RadialGradient(cx, cy, r, intArrayOf(Color.argb(70, Color.red(color), Color.green(color), Color.blue(color)), Color.TRANSPARENT), null, Shader.TileMode.CLAMP)
-            c.drawCircle(cx, cy, r, paint)
+            paint.shader = shader
+            c.save(); c.translate(cx, cy)
+            c.drawCircle(0f, 0f, r, paint)
+            c.restore()
         }
     }
 }

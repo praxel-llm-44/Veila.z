@@ -30,7 +30,7 @@ class ButtonFitTest(private val widthDp: Int, private val screenName: String) {
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "{1} @ {0}dp")
         fun data(): List<Array<Any>> = listOf(320, 360, 393, 411, 480).flatMap { w ->
-            listOf("parent_mode", "parent_home", "child_page", "child_lock").map { arrayOf<Any>(w, it) }
+            listOf("parent_mode", "parent_home", "child_page", "child_lock", "editor").map { arrayOf<Any>(w, it) }
         }
     }
 
@@ -76,6 +76,7 @@ class ButtonFitTest(private val widthDp: Int, private val screenName: String) {
     private fun open(): Activity = when (screenName) {
         "parent_home" -> parentPhone { call(it, "parentHome") }
         "child_page" -> parentPhone { call(it, "childScreen", "c1") }
+        "editor" -> parentPhone { call(it, "editorScreen", "c1", "נועה", false) }
         "child_lock" -> { Screens.childDevice(ctx); Robolectric.buildActivity(MainActivity::class.java).setup().get().also { Screens.idle() } }
         else -> {
             Screens.childDevice(ctx); Screens.setPin(ctx, "4826")
@@ -102,5 +103,55 @@ class ButtonFitTest(private val widthDp: Int, private val screenName: String) {
             assertTrue("\"${b.text}\" has ${l.lineCount} lines at ${widthDp}dp", l.lineCount <= 2)
             if (b.maxLines == 1) assertTrue("\"${b.text}\" is cut at ${widthDp}dp", l.getEllipsisCount(0) == 0)
         }
+    }
+}
+
+/**
+ * Settings save themselves on the phone too: no save button, a status line that says so,
+ * and touching a choice starts saving at once. On 4 phone widths.
+ */
+@RunWith(ParameterizedRobolectricTestRunner::class)
+@Config(sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class AutoSaveScreenTest(private val widthDp: Int) {
+    companion object {
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "{0}dp")
+        fun data(): List<Array<Any>> = listOf(320, 360, 393, 480).map { arrayOf<Any>(it) }
+    }
+
+    private val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+
+    @Before fun setUp() {
+        RuntimeEnvironment.setQualifiers("w${widthDp}dp-h800dp-xxhdpi")
+        Account.offlineForTests = true
+        PolicyStore.prefs(ctx).edit().clear().commit()
+    }
+
+    @After fun tearDown() { Account.offlineForTests = false }
+
+    @Test fun savesByItself() {
+        PolicyStore.prefs(ctx).edit().putString(PolicyStore.KEY_SESSION,
+            Account.Session("a", "r", System.currentTimeMillis() + 3_600_000, "p@example.com").toJson()).commit()
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        Screens.idle()
+        val kid = JSONObject().put("id", "c1").put("name", "נועה").put("kind", "child").put("color", "#c6f432").put("version", 1)
+            .put("lock_until", 0).put("pass_until", 0).put("free_until", 0).put("settings", JSONObject()).put("devices", JSONArray())
+        val me = JSONObject().put("user", JSONObject().put("email", "p@example.com"))
+            .put("profile", JSONObject().put("name", "דנה").put("account_type", "parent").put("family_id", "f1"))
+            .put("family", JSONObject().put("id", "f1").put("name", "המשפחה").put("has_pin", true).put("members", JSONArray()))
+            .put("children", JSONArray().put(kid)).put("activity", JSONArray()).put("requests", JSONArray())
+        MainActivity::class.java.getDeclaredField("me").apply { isAccessible = true }.set(a, me)
+        MainActivity::class.java.getDeclaredMethod("replace", Function0::class.java).apply { isAccessible = true }
+            .invoke(a, { MainActivity::class.java.declaredMethods.first { it.name == "editorScreen" && it.parameterCount == 3 }.apply { isAccessible = true }.invoke(a, "c1", "נועה", false) })
+        Screens.idle()
+        val all = Screens.all(a)
+        assertTrue("says changes save themselves", "כל שינוי נשמר אוטומטית" in all)
+        assertTrue("no save button", Screens.texts(a.window.decorView).none { it.trim() == "שמור" })
+        assertTrue("no 'unsaved changes' bar", "יש שינויים שלא נשמרו" !in all)
+        Screens.find(a.window.decorView, "מותר")!!.performClick()
+        Screens.idle()
+        assertTrue("a touch starts saving", "שומר" in Screens.all(a))
+        Screens.shot(a.window.decorView, "editor_${widthDp}")
     }
 }

@@ -142,4 +142,35 @@ object Rules {
     }
 
     fun isBrowser(pkg: String?) = pkg != null && pkg in BROWSERS
+
+    private val QUERY_KEYS = listOf("q", "query", "search_query", "p", "text", "wd", "k", "search", "term", "keyword", "kw")
+
+    /**
+     * What a search asks for, from the address bar or a search box: the query of a search
+     * address ("google.com/search?q=%D7%A0%D7%A9%D7%A7" -> "נשק"), or the text itself when
+     * it is not an address (browsers show the search words instead of the address).
+     */
+    fun searchQuery(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        val h = host(t)
+        if (h.isEmpty()) return t
+        val q = t.substringAfter('?', "").substringBefore('#')
+        if (q.isEmpty()) return ""
+        val found = q.split('&').mapNotNull { part ->
+            val k = part.substringBefore('=').lowercase()
+            if (k in QUERY_KEYS && '=' in part) decode(part.substringAfter('=')) else null
+        }
+        return found.joinToString(" ").trim()
+    }
+
+    private fun decode(s: String): String = runCatching {
+        java.net.URLDecoder.decode(s.replace("%(?![0-9a-fA-F]{2})".toRegex(), "%25"), "UTF-8")
+    }.getOrDefault(s.replace('+', ' '))
+
+    /** Search fields in apps (YouTube, Google, the Play Store, ...), by view id. */
+    fun isSearchField(viewId: String?): Boolean {
+        val id = viewId?.substringAfter(":id/", "")?.lowercase() ?: return false
+        return id.isNotEmpty() && ("search" in id || "query" in id || id == "omnibox")
+    }
 }

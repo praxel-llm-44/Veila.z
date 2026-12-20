@@ -130,9 +130,8 @@ const post = async (path, body, headers = {}) => {
     ok(await p.locator(".block-preview.gray").isVisible(), `${tag}: preview turns gray`);
     await p.locator(".block-preview").scrollIntoViewIfNeeded();
     await p.screenshot({ path: S + `v7_${tag}4_blockscreen.png` });
-    await p.waitForSelector(".savebar.show");
-    await p.click('.savebar button:has-text("שמור")');
-    await p.waitForSelector("text=נשמר");
+    // v0.8: settings save themselves (no save bar).
+    await p.waitForFunction(() => { const e = document.querySelector("[data-testid=autosave]"); return e && e.classList.contains("saved"); }, null, { timeout: 8000 });
     const st2 = (await post("/api/device/sync", { version: 0 }, dev)).d;
     ok(st2.settings.speed === 3 && st2.settings.block_color === "gray", `${tag}: device gets speed 3 + gray`);
 

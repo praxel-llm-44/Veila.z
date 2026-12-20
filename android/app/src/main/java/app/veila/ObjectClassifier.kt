@@ -15,8 +15,6 @@ import java.nio.channels.FileChannel
  */
 class ObjectClassifier(context: Context) {
 
-    data class Scores(val weapons: Float, val alcohol: Float, val swimwear: Float, val gambling: Float)
-
     private val interpreter: Interpreter
     private val input = ByteBuffer.allocateDirect(4 * SIZE * SIZE * 3).order(ByteOrder.nativeOrder())
     private val output = Array(1) { FloatArray(1000) }
@@ -30,7 +28,7 @@ class ObjectClassifier(context: Context) {
     }
 
     @Synchronized
-    fun classify(bitmap: Bitmap): Scores {
+    fun classify(bitmap: Bitmap): Verdicts.Objects {
         val scaled = Bitmap.createScaledBitmap(bitmap, SIZE, SIZE, true)
         scaled.getPixels(pixels, 0, SIZE, 0, 0, SIZE, SIZE)
         if (scaled !== bitmap) scaled.recycle()
@@ -44,12 +42,15 @@ class ObjectClassifier(context: Context) {
         interpreter.run(input, output)
         val o = output[0]
         fun sum(ids: IntArray) = ids.fold(0f) { acc, i -> acc + o[i] }
-        return Scores(
+        var best = 0
+        for (i in o.indices) if (o[i] > o[best]) best = i
+        return Verdicts.Objects(
             // A soldier's uniform alone is weak evidence; a visible gun is strong.
             weapons = sum(WEAPONS) + 0.5f * o[MILITARY_UNIFORM],
             alcohol = sum(ALCOHOL),
             swimwear = sum(SWIMWEAR),
             gambling = o[SLOT_MACHINE],
+            top = groupOf(best),
         )
     }
 
@@ -63,5 +64,14 @@ class ObjectClassifier(context: Context) {
         private val ALCOHOL = intArrayOf(440, 441, 901, 907, 966, 503) // beer bottle, beer glass, whiskey jug, wine bottle, red wine, cocktail shaker
         private val SWIMWEAR = intArrayOf(445, 459, 638, 639, 842, 655) // bikini, brassiere, maillot x2, swimming trunks, miniskirt
         private const val SLOT_MACHINE = 800
+
+        /** The group an ImageNet class belongs to, or "". */
+        fun groupOf(id: Int) = when (id) {
+            in WEAPONS, MILITARY_UNIFORM -> "weapons"
+            in ALCOHOL -> "alcohol"
+            in SWIMWEAR -> "swimwear"
+            SLOT_MACHINE -> "gambling"
+            else -> ""
+        }
     }
 }

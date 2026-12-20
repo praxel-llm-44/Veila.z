@@ -408,3 +408,18 @@ body { min-height: 100vh; overflow-x: hidden; }
   .child-head h2 { overflow-wrap: anywhere; }
   .child-head .ring { width: 84px; height: 84px; flex: 0 0 auto; }
 }
+
+/* autosave status (no save button) */
+.editor-head { flex-wrap: wrap; }
+.autosave-note { font-size: 13px; color: var(--muted, #9aa3ab); }
+.autosave { position: fixed; bottom: calc(16px + env(safe-area-inset-bottom)); inset-inline-start: 16px; z-index: 20; max-width: calc(100vw - 32px); font-size: 13.5px; padding: 8px 14px; border-radius: 999px; background: rgba(10,13,15,.92); border: 1px solid var(--line); color: var(--muted, #9aa3ab); backdrop-filter: blur(8px); box-shadow: 0 8px 24px rgba(0,0,0,.35); opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity .25s, transform .25s, color .2s, border-color .2s; }
+.autosave.show { opacity: 1; transform: none; }
+.autosave.saved { color: #c6f432; border-color: rgba(198,244,50,.35); }
+.autosave.pending { color: #ffc27a; border-color: rgba(255,194,122,.35); }
+.autosave.error { color: #ffc27a; border-color: rgba(255,194,122,.5); }
+
+/* tap targets: at least 40px on phones (found by the UI checks) */
+@media (max-width: 700px) {
+  .nav-links a { display: inline-flex; align-items: center; min-height: 40px; padding: 0 4px; }
+  .small-btn, .btn.ghost.small-btn { min-height: 40px; padding-block: 8px; }
+}

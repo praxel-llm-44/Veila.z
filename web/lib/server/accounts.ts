@@ -230,6 +230,16 @@ export function publicDevice(d: DeviceRow) {
   return { id: d.id, name: d.name, platform: d.platform, report: d.report, last_seen: ms(d.last_seen) };
 }
 
+async function recentlyLogged(familyId: string, childId: string, kind: string, withinMs: number) {
+  try {
+    const since = encodeURIComponent(iso(Date.now() - withinMs));
+    const rows = await db.select<{ id: string }>("activity", `family_id=${eq(familyId)}&child_id=${eq(childId)}&kind=${eq(kind)}&created_at=gt.${since}&select=id&limit=1`);
+    return rows.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 async function log(familyId: string, childId: string | null, kind: string, detail: string) {
   try {
     await db.insert("activity", { family_id: familyId, child_id: childId, kind, detail });
@@ -311,7 +321,12 @@ export async function updateChild(familyId: string, id: string, patch: ChildPatc
   }
   if (patch.settings) {
     const next = SettingsSchema.parse(patch.settings);
-    if (c.kind === "self" && isLooser(c.settings, next)) {
+    // Settings save themselves on every change: the same settings again change nothing.
+    const cur = SettingsSchema.safeParse(c.settings);
+    const same = cur.success && JSON.stringify(cur.data) === JSON.stringify(next);
+    if (same && !c.pending) {
+      // nothing to do
+    } else if (c.kind === "self" && isLooser(c.settings, next)) {
       row.pending = next;
       row.pending_at = iso(now + SELF_COOLDOWN_MS);
       note = "pending";
@@ -321,7 +336,8 @@ export async function updateChild(familyId: string, id: string, patch: ChildPatc
       row.version = c.version + 1;
       row.pending = null;
       row.pending_at = null;
-      await log(familyId, id, "settings", `${who} עדכן את ההגדרות`);
+      // One line in the activity list per editing session, not one per touch.
+      if (!(await recentlyLogged(familyId, id, "settings", 10 * 60_000))) await log(familyId, id, "settings", `${who} עדכן את ההגדרות`);
     }
   }
   const updated = Object.keys(row).length ? (await db.update<Child>("children", `id=${eq(id)}`, row))[0] : c;

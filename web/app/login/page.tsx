@@ -108,12 +108,12 @@ function Login() {
                 <label>שם<input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="איך לקרוא לך?" autoComplete="name" /></label>
               )}
               {mode !== "reset" && (
-                <label>אימייל<input className="input" type="email" dir="ltr" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></label>
+                <label>אימייל<input className="input" type="email" aria-label="אימייל" dir="ltr" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" /></label>
               )}
               {mode !== "forgot" && (
                 <label>
                   סיסמה
-                  <input className="input" type="password" dir="ltr" required minLength={mode === "login" ? 1 : 8} value={password}
+                  <input className="input" type="password" aria-label="סיסמה" dir="ltr" required minLength={mode === "login" ? 1 : 8} value={password}
                     onChange={(e) => setPw(e.target.value)} autoComplete={mode === "login" ? "current-password" : "new-password"} />
                 </label>
               )}

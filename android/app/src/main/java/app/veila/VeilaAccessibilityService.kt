@@ -60,7 +60,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     private var foregroundClass: String? = null
 
     /** dHash of a crop -> decided category ("" = clean). Saves re-running the model on repeats. */
-    private val verdictCache = LruCache<Long, String>(800)
+    private val verdictCache = LruCache<Long, Verdicts.Hit>(800)
 
     override fun onServiceConnected() {
         overlay = VeilOverlay(this)
@@ -149,7 +149,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor)
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor)
         })
-        PolicyStore.incrementBlocked(this)
+        HiddenCounter.count(this, "typed:$pkg:${text.length}:${clean.length}")
     }
 
     override fun onDestroy() {
@@ -304,9 +304,18 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
         val pkg = activeAppPackage()
         if (pkg != null && pkg != foregroundPackage) {
+            // Left a page we closed but could not confirm clean: its picture in "recent apps" may show it.
+            if (blockEpisode != null && !blockEpisode!!.cleared) foregroundPackage?.let { tainted += it }
+            blockEpisode = null
             overlay.clear()
+            confirmer.clear()
             foregroundPackage = pkg
         }
+        if (pkg != null && tainted.isNotEmpty() && pkg in uncounted && recentsOpen()) {
+            fullScreenVeil("recents", "🛡 בחלון שנסגר היה תוכן חסום. אפשר לסגור את כל החלונות.", null)
+            return
+        }
+        if (overlay.has("full:recents")) overlay.remove("full:recents")
         val testing = pkg == packageName && foregroundClass == TestActivity::class.java.name
         if (pkg == packageName && !testing) { overlay.clear(); return }
 
@@ -323,61 +332,86 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
                 return
             }
             if (isBlockedApp(pkg, p)) {
+                HiddenCounter.count(this, "app:$pkg")
                 fullScreenVeil("app", "${appLabel(pkg)} חסומה במכשיר הזה", "app" to appLabel(pkg))
                 return
             }
         }
         // Blocked content stays covered until the child goes home or switches app.
-        overlay.removeWhere { key, _ -> key.startsWith("full:") && key != "full:domain" && key != "full:content" }
+        overlay.removeWhere { key, _ -> key.startsWith("full:") && key != "full:domain" && key != "full:content" && key != "full:search" }
 
         val appWindows = windows.filter {
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
                 (testing || it.root?.packageName != packageName)
         }
 
-        val screenArea = screenRect().let { it.width().toFloat() * it.height() }
-        val textHits = mutableListOf<Pair<Rect, String>>()
+        val screen = screenRect()
+        val screenArea = screen.width().toLong() * screen.height()
+        val nodes = ArrayList<ScreenRules.Node>(256)
         val imageNodes = mutableListOf<ImageCandidate>()
-        var blockedDomain: String? = null
-        var sawAddress = false
+        val sig = StringBuilder()
 
         for (w in appWindows) {
             val root = w.root ?: continue
             walk(root, 0) { node ->
                 val text = node.text?.toString() ?: node.contentDescription?.toString()
                 if (!text.isNullOrBlank()) {
-                    val urlBar = Rules.isUrlBar(node.viewIdResourceName, node.packageName?.toString())
-                    if (urlBar && Rules.host(text).isNotEmpty()) sawAddress = true
-                    if (blockedDomain == null && urlBar) blockedDomain = Rules.blockedSite(text, p.blockedDomains, p.allowedDomains)
-                    // Never hide what the user is typing: inputs, search boxes, the address bar.
-                    if (!urlBar && !node.isEditable) {
-                        Keywords.match(text, p)?.let { cat ->
-                            val r = Rect().also(node::getBoundsInScreen)
-                            val fair = !r.isEmpty && r.width() * r.height() <= screenArea * MAX_TEXT_VEIL_SHARE
-                            // Built-in words only count inside ads, unless the user asked for everywhere.
-                            val applies = cat in Keywords.ALWAYS || p.textEverywhere || nearAdMarker(node)
-                            if (fair && applies) textHits += r to cat
-                        }
-                    }
+                    val r = Rect().also(node::getBoundsInScreen)
+                    if (sig.length < 600) sig.append(text.take(40)).append('|')
+                    nodes += ScreenRules.Node(
+                        text, node.viewIdResourceName, node.packageName?.toString(), node.isEditable,
+                        r.left, r.top, r.right, r.bottom, nearAd = { nearAdMarker(node) },
+                    )
                 }
                 imageCandidate(node)?.let { imageNodes += it }
             }
         }
+        val signature = sig.toString().hashCode()
+        lastSignature = signature
+        val d = ScreenRules.decide(nodes, p, screenArea)
 
-        blockedDomain?.let {
-            fullScreenVeil("domain", "האתר $it חסום במכשיר הזה", "site" to it)
+        // Closing a blocked page: once the screen shows something else, the page is gone.
+        blockEpisode?.let { e ->
+            if (signature != e.signature) {
+                e.cleared = true
+                pkg?.let { tainted -= it }
+            }
+        }
+
+        d.blockedDomain?.let {
+            HiddenCounter.count(this, "site:$it")
+            fullScreenVeil("domain", "האתר $it חסום במכשיר הזה", "site" to it, closePage = true, signature = signature)
+            return
+        }
+        d.search?.let { (cat, q) ->
+            val label = Policy.CATEGORY_LABELS[cat] ?: "מילה חסומה"
+            HiddenCounter.count(this, "search:$pkg:$cat:${q.lowercase()}")
+            fullScreenVeil("search", "חיפוש של $label חסום במכשיר הזה", "content" to label, category = cat, closePage = true, signature = signature)
             return
         }
         // The address bar hides while scrolling: a blocked site stays covered until the browser
         // shows another address or the child leaves the browser.
-        if (sawAddress) overlay.remove("full:domain")
+        if (d.sawAddress) overlay.remove("full:domain")
+        if (d.sawAddress || d.sawSearch) overlay.remove("full:search")
+        if (overlay.has("full:domain") || overlay.has("full:search")) return
+        // A blocked picture's page was closed: lift the block and look again.
+        if (overlay.has("full:content") && blockEpisode?.cleared == true) {
+            overlay.remove("full:content")
+            blockEpisode = null
+        }
+        val textHits = d.textHits.map { Rect(it.node.left, it.node.top, it.node.right, it.node.bottom) to it.category }
+        if (pkg != null && blockEpisode == null && textHits.isEmpty()) tainted -= pkg
 
         // A parent paused content filtering (time limits and blocked apps/sites still apply).
         if (PolicyStore.filterPaused(this)) {
             overlay.removeWhere { key, _ -> key.startsWith("r:") || key == "full:content" }
             return
         }
-        if (overlay.has("full:content")) return
+        if (overlay.has("full:content")) {
+            // Still on the blocked page: close it again (or go home after a few tries).
+            if (blockEpisode?.cleared == false) closeBlockedPage(false, signature)
+            return
+        }
 
         // Drop veils whose content is gone (navigated away, list re-laid out, ...).
         val live = textHits.map { it.first } + imageNodes.map { it.rect } +
@@ -386,7 +420,9 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             key.startsWith("r:") && live.none { sameRegion(it, rect) }
         }
 
-        for ((r, cat) in textHits) {
+        for ((i, hit) in textHits.withIndex()) {
+            val (r, cat) = hit
+            HiddenCounter.count(this, "text:$pkg:$cat:${d.textHits[i].node.text.hashCode()}")
             overlay.showText("r:t:${r.flattenToString()}", r, cat, sampleBackground(r))
         }
 
@@ -445,9 +481,11 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             .sortedByDescending { it.rect.width() * it.rect.height() }
             .take(speed.maxImages)
 
-        val decisions = mutableListOf<Triple<Rect, String, String>>()
+        val decisions = mutableListOf<Pair<Rect, Verdicts.Hit>>()
         val pkgAtShot = foregroundPackage
-        val t0 = SystemClock.uptimeMillis()
+        val now = SystemClock.uptimeMillis()
+        var unconfirmed = false
+        val t0 = now
         for (t in targets) {
             val r = Rect(t.rect)
             if (!r.intersect(screen) || r.width() < 8 || r.height() < 8) continue
@@ -456,80 +494,70 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
             val crop = Bitmap.createBitmap(shot, r.left, r.top, r.width(), r.height())
             val hash = dHash(crop)
-            val cached = verdictCache.get(hash)
-            val category: String
-            val detail = ""
-            if (cached != null) {
-                category = cached
-            } else {
-                category = decide(c.classify(crop), t.isAd, p).ifEmpty { decideObjects(crop, t, screen, p) }
-                verdictCache.put(hash, category)
+            // A whole screen (video, games) needs a clearer signal than one picture.
+            val whole = nodes.isEmpty() || r.width().toLong() * r.height() >= screen.width().toLong() * screen.height() * 6 / 10
+            val hit = verdictCache.get(hash) ?: run {
+                fun ns(b: Bitmap) = c.classify(b).let { Verdicts.Nsfw(it.explicit, it.sexy) }
+                val o = objects
+                val views = mutableListOf<() -> Verdicts.Objects>()
+                if (o != null) {
+                    views += { o.classify(crop) }
+                    if (whole && crop.width > 64 && crop.height > 64) views += {
+                        val side = minOf(crop.width, crop.height)
+                        val sq = Bitmap.createBitmap(crop, (crop.width - side) / 2, (crop.height - side) / 2, side, side)
+                        o.classify(sq).also { sq.recycle() }
+                    }
+                }
+                val h = Verdicts.image(
+                    nsfw = { ns(crop) },
+                    nsfwMirrored = {
+                        val m = android.graphics.Matrix().apply { preScale(-1f, 1f) }
+                        val flipped = Bitmap.createBitmap(crop, 0, 0, crop.width, crop.height, m, false)
+                        ns(flipped).also { flipped.recycle() }
+                    },
+                    nsfwCentre = {
+                        val dx = (crop.width * 0.075f).toInt(); val dy = (crop.height * 0.075f).toInt()
+                        val centre = Bitmap.createBitmap(crop, dx, dy, crop.width - 2 * dx, crop.height - 2 * dy)
+                        ns(centre).also { centre.recycle() }
+                    },
+                    objects = views, isAd = t.isAd, whole = whole, p = p, sharpness = sharpnessOf(crop),
+                )
+                (h ?: NO_HIT).also { verdictCache.put(hash, it) }
             }
             crop.recycle()
-            if (category.isNotEmpty()) decisions += Triple(r, category, detail)
+            if (hit === NO_HIT) continue
+            if (confirmer.confirm(hit, r.left, r.top, r.right, r.bottom, now)) {
+                decisions += r to hit
+                HiddenCounter.count(this, "img:$hash")
+            } else unconfirmed = true
         }
         Log.d(TAG, "classified ${targets.size} regions in ${SystemClock.uptimeMillis() - t0}ms")
 
         main.post {
-            // "Block" means the whole screen; "blur" blurs only the image.
-            val block = decisions.firstOrNull { p.action(it.second) == Action.BLOCK }
+            // "Block" closes the whole screen only when the model is sure; otherwise the picture is blurred.
+            val block = decisions.firstOrNull { Verdicts.closesScreen(it.second, p) }
             if (block != null && foregroundPackage == pkgAtShot) {
-                fullScreenVeil("content", p.blockMessageHe, "content" to (Policy.CATEGORY_LABELS[block.second] ?: block.second), category = block.second)
+                val cat = block.second.category
+                fullScreenVeil("content", p.blockMessageHe, "content" to (Policy.CATEGORY_LABELS[cat] ?: cat), category = cat, closePage = true, signature = lastSignature)
             } else {
-                for ((r, cat, _) in decisions) {
-                    overlay.show("r:i:${r.flattenToString()}", r, cat, p.blockMessageHe, shot)
+                for ((r, hit) in decisions) {
+                    overlay.show("r:i:${r.flattenToString()}", r, hit.category, p.blockMessageHe, shot)
                 }
             }
             scanning = false
+            // Seen once: look again right away to confirm (or drop) it.
+            if (unconfirmed) requestScan(SCREENSHOT_INTERVAL_MS)
         }
     }
 
-    /** Thresholds per sensitivity. Returns the category to hide, or "" when the image is fine. */
-    private fun decide(s: NsfwClassifier.Scores, isAd: Boolean, p: Policy): String {
-        val (explicitT, sexyT) = when (p.sensitivity) {
-            "strict" -> 0.30f to 0.40f
-            "relaxed" -> 0.75f to 0.85f
-            else -> 0.50f to 0.60f
-        }
-        if (s.explicit >= explicitT && p.hides("nudity")) return "nudity"
-        val suggestive = s.sexy + s.explicit
-        if (suggestive >= sexyT) {
-            if (isAd && p.hides("immodest_ads")) return "immodest_ads"
-            if (p.hides("sexual_suggestive")) return "sexual_suggestive"
-            if (p.hides("nudity") && s.explicit >= explicitT * 0.8f) return "nudity"
-        }
-        return ""
-    }
+    private val sharpPixels = IntArray(224 * 224)
 
-    /**
-     * Weapons, alcohol, slot machines and swimwear/underwear. Big regions (video, full screen)
-     * are also checked on their centre square, where the subject usually is.
-     */
-    private fun decideObjects(crop: Bitmap, t: ImageCandidate, screen: Rect, p: Policy): String {
-        val o = objects ?: return ""
-        if (OBJECT_CATEGORIES.none(p::hides)) return ""
-        val views = mutableListOf(crop)
-        val big = t.rect.width() * t.rect.height() >= screen.width() * screen.height() / 4
-        if (big && crop.width > 64 && crop.height > 64) {
-            val side = minOf(crop.width, crop.height)
-            views += Bitmap.createBitmap(crop, (crop.width - side) / 2, (crop.height - side) / 2, side, side)
-        }
-        val level = when (p.sensitivity) { "strict" -> 0; "relaxed" -> 2; else -> 1 }
-        var result = ""
-        for (v in views) {
-            val s = o.classify(v)
-            result = when {
-                p.hides("weapons") && s.weapons >= WEAPON_T[level] -> "weapons"
-                p.hides("drugs_alcohol") && s.alcohol >= ALCOHOL_T[level] -> "drugs_alcohol"
-                p.hides("gambling") && s.gambling >= GAMBLING_T[level] -> "gambling"
-                s.swimwear >= SWIM_T[level] && t.isAd && p.hides("immodest_ads") -> "immodest_ads"
-                s.swimwear >= SWIM_T[level] && p.hides("sexual_suggestive") -> "sexual_suggestive"
-                else -> ""
-            }
-            if (result.isNotEmpty()) break
-        }
-        views.drop(1).forEach(Bitmap::recycle)
-        return result
+    /** How sharp [crop] is, on the 224x224 picture the models see (see Verdicts.sharpness). */
+    private fun sharpnessOf(crop: Bitmap): Float {
+        val small = Bitmap.createScaledBitmap(crop, 224, 224, true)
+        small.getPixels(sharpPixels, 0, 224, 0, 0, 224, 224)
+        if (small !== crop) small.recycle()
+        return Verdicts.sharpness(sharpPixels, 224, 224)
     }
 
     // ---------------------------------------------------------------- text veil colours
@@ -633,13 +661,94 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
      * The block screen. [request] is what the child can ask the parent for (kind, target).
      * "Back to the home screen" closes the block and goes home.
      */
-    private fun fullScreenVeil(kind: String, message: String, request: Pair<String, String>?, category: String = kind) {
+    private fun fullScreenVeil(
+        kind: String, message: String, request: Pair<String, String>?, category: String = kind,
+        closePage: Boolean = false, signature: Int = 0,
+    ) {
         val r = screenRect()
         overlay.removeWhere { key, _ -> key.startsWith("r:") || (key.startsWith("full:") && key != "full:$kind") }
+        val fresh = !overlay.has("full:$kind")
         overlay.showFull("full:$kind", r, category, message, request) {
+            if (kind == "recents") closeAllRecents()
             performGlobalAction(GLOBAL_ACTION_HOME)
             // Let the home screen come up before the block goes, so the content never flashes.
             main.postDelayed({ overlay.remove("full:$kind"); foregroundPackage = null; requestScan(0) }, 350)
+        }
+        if (closePage) closeBlockedPage(fresh, signature)
+    }
+
+    /**
+     * Blocked content, site or search: the page under the block is closed at once (Back), so
+     * it is not left open behind the block or in the "recent apps" picture. If Back does not
+     * move away from it, Veila tries again, then goes to the home screen.
+     */
+    private fun closeBlockedPage(fresh: Boolean, signature: Int) {
+        val now = SystemClock.uptimeMillis()
+        val e = blockEpisode
+        if (fresh || e == null) {
+            blockEpisode = BlockEpisode(signature, now)
+        } else {
+            if (e.cleared) { e.signature = signature; e.cleared = false }
+            if (now - e.lastBack < CLOSE_RETRY_MS) return
+            if (e.backs >= CLOSE_TRIES) {
+                if (!e.wentHome) {
+                    e.wentHome = true
+                    foregroundPackage?.let { tainted += it }
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                }
+                return
+            }
+        }
+        val ep = blockEpisode!!
+        ep.backs++
+        ep.lastBack = now
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        main.postDelayed({ requestScan(0) }, CLOSE_RETRY_MS)
+    }
+
+    private class BlockEpisode(var signature: Int, var lastBack: Long) {
+        var backs = 0
+        var cleared = false
+        var wentHome = false
+    }
+
+    private var blockEpisode: BlockEpisode? = null
+    private var lastSignature = 0
+    /** Apps left showing blocked content: their picture in "recent apps" is covered. */
+    private val tainted = HashSet<String>()
+    private val confirmer = Verdicts.Confirmer()
+
+    private val RECENTS_WORDS = listOf("סגור הכל", "סגירת הכל", "נקה הכל", "close all", "clear all")
+
+    /** The "recent apps" screen is open (it has a "close all" button). */
+    private fun recentsOpen(): Boolean {
+        for (w in windows) {
+            val root = w.root ?: continue
+            if (root.packageName?.toString() !in uncounted) continue
+            var found = false
+            walk(root, 0) { n ->
+                if (found) return@walk
+                val t = (n.text ?: n.contentDescription)?.toString()?.lowercase() ?: return@walk
+                if (RECENTS_WORDS.any { it in t }) found = true
+            }
+            if (found) return true
+        }
+        return false
+    }
+
+    /** Presses "close all" on the recent apps screen, so the closed page's picture goes too. */
+    private fun closeAllRecents() {
+        for (w in windows) {
+            val root = w.root ?: continue
+            var target: AccessibilityNodeInfo? = null
+            walk(root, 0) { n ->
+                if (target != null) return@walk
+                val t = (n.text ?: n.contentDescription)?.toString()?.lowercase() ?: return@walk
+                if (RECENTS_WORDS.any { it in t }) target = n
+            }
+            var node = target
+            while (node != null && !node.isClickable) node = node.parent
+            if (node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) { tainted.clear(); return }
         }
     }
 
@@ -675,20 +784,14 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
     companion object {
         private const val TAG = "Veila"
-        /** A text match never veils more than this share of the screen. */
-        private const val MAX_TEXT_VEIL_SHARE = 0.25f
         private const val SCREENSHOT_INTERVAL_MS = 340L // Android allows ~3 screenshots per second
         private const val SYNC_INTERVAL_MS = 3 * 60_000L
         private const val SHOT_SCALE = 4
+        private const val CLOSE_RETRY_MS = 700L
+        private const val CLOSE_TRIES = 3
+        private val NO_HIT = Verdicts.Hit("", 0f, false)
 
-        private val OBJECT_CATEGORIES = listOf("weapons", "drugs_alcohol", "gambling", "sexual_suggestive", "immodest_ads")
         val IMAGE_CATEGORIES = setOf("nudity", "sexual_suggestive", "immodest_ads", "weapons", "drugs_alcohol", "gambling")
-
-        // Thresholds per sensitivity (strict, balanced, relaxed), tuned on test photos.
-        private val WEAPON_T = floatArrayOf(0.25f, 0.35f, 0.5f)
-        private val ALCOHOL_T = floatArrayOf(0.3f, 0.45f, 0.6f)
-        private val GAMBLING_T = floatArrayOf(0.4f, 0.55f, 0.7f)
-        private val SWIM_T = floatArrayOf(0.3f, 0.45f, 0.6f)
 
         private val CALL_APPS = setOf(
             "com.android.server.telecom", "com.android.incallui", "com.samsung.android.incallui",

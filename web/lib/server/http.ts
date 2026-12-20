@@ -29,10 +29,18 @@ export async function handle(fn: () => Promise<Response>) {
   }
 }
 
+/** The request's JSON. No body at all is an empty object; a broken body is a clear 400. */
 export async function body(req: Request): Promise<unknown> {
+  let text = "";
   try {
-    return await req.json();
+    text = await req.text();
   } catch {
     return {};
+  }
+  if (!text.trim()) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new HttpError(400, "הבקשה לא תקינה");
   }
 }

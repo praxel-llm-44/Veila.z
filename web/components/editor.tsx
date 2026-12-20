@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CATEGORY_IDS, CATEGORY_LABELS, type CategoryId } from "@/lib/policy";
 
 /* ------------------------------------------------------------------ types */
@@ -110,26 +110,88 @@ export function Editor({ settings, apps, browser, title, onSave, saveNote, extra
   extra?: React.ReactNode;
 }) {
   const [s, setS] = useState<Settings>(settings);
-  const [status, setStatus] = useState<"" | "saving" | "saved" | string>("");
+  // Saved automatically: every change goes out a moment after the last touch. No save button.
+  const [status, setStatus] = useState<"idle" | "waiting" | "saving" | "saved" | "pending" | "error">("idle");
+  const [err, setErr] = useState("");
   const p = s.policy;
-  const dirty = JSON.stringify(s) !== JSON.stringify(settings);
+  const sent = useRef(JSON.stringify(settings));
+  const latest = useRef(s);
+  const busy = useRef(false);
+  const again = useRef(false);
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  latest.current = s;
 
   const setP = (patch: Partial<DevicePolicy>) => setS((cur) => ({ ...cur, policy: { ...cur.policy, ...patch } }));
   const preset = PRESETS.find((x) => sameRules(x.apply(p), p))?.id ?? "custom";
 
-  async function save() {
+  async function flush() {
+    if (retry.current) { clearTimeout(retry.current); retry.current = null; }
+    if (busy.current) { again.current = true; return; }
+    const cur = latest.current;
+    const j = JSON.stringify(cur);
+    if (j === sent.current) return;
+    busy.current = true;
     setStatus("saving");
     try {
-      const note = await onSave(s);
-      setStatus(note === "pending" ? "pending" : "saved");
+      const note = await onSave(cur);
+      sent.current = j;
+      setErr("");
+      setStatus(JSON.stringify(latest.current) !== j ? "waiting" : note === "pending" ? "pending" : "saved");
     } catch (e) {
-      setStatus((e as Error).message);
+      setErr((e as Error).message || "אין חיבור");
+      setStatus("error");
+      retry.current = setTimeout(flush, 4000);
+    } finally {
+      busy.current = false;
+      if (again.current) { again.current = false; void flush(); }
     }
   }
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
+
+  useEffect(() => {
+    if (JSON.stringify(s) === sent.current) return;
+    setStatus("waiting");
+    const t = setTimeout(() => void flushRef.current(), 600);
+    return () => clearTimeout(t);
+  }, [s]);
+
+  // Changes from elsewhere (another parent, the phone) show up when nothing here is unsaved.
+  useEffect(() => {
+    const j = JSON.stringify(settings);
+    if (!busy.current && JSON.stringify(latest.current) === sent.current && j !== sent.current) {
+      sent.current = j;
+      setS(settings);
+    }
+  }, [settings]);
+
+  // Leaving the page: send what is left.
+  useEffect(() => () => { void flushRef.current(); }, []);
+
+  // "Saved" shows for a moment, then gets out of the way.
+  const [faded, setFaded] = useState(false);
+  useEffect(() => {
+    setFaded(false);
+    if (status !== "saved") return;
+    const t = setTimeout(() => setFaded(true), 2500);
+    return () => clearTimeout(t);
+  }, [status]);
+
+  const statusText = {
+    idle: "✔ כל שינוי נשמר אוטומטית",
+    waiting: "⟳ שומר…",
+    saving: "⟳ שומר…",
+    saved: `✔ נשמר. ${saveNote ?? "יגיע למכשירים תוך כ-3 דקות."}`,
+    pending: "⏳ נשמר. שינוי שמקל על ההגנה ייכנס לתוקף בעוד שעה.",
+    error: `⚠ לא נשמר (${err}). מנסה שוב…`,
+  }[status];
 
   return (
     <section className="editor">
-      <div className="editor-head"><h2>{title}</h2></div>
+      <div className="editor-head"><h2>{title}</h2>
+        <span className="autosave-note">✔ כל שינוי נשמר אוטומטית</span>
+      </div>
+      <div className={`autosave ${status} ${status === "idle" || faded ? "" : "show"}`} role="status" aria-live="polite" data-testid="autosave">{statusText}</div>
 
       <Section title="הגדרה מהירה" hint="נקודת התחלה. אפשר לשנות כל פרט למטה. הרשימות לא נמחקות.">
         <Seg value={preset} options={[...PRESETS.map((x) => [x.id, x.label] as [string, string]), ["custom", "מותאם אישית"]]}
@@ -228,15 +290,6 @@ export function Editor({ settings, apps, browser, title, onSave, saveNote, extra
 
       {extra}
 
-      <div className={`savebar ${dirty || status ? "show" : ""}`}>
-        <span>
-          {status === "saving" ? "שומר…" : status === "pending" && !dirty ? "⏳ נשמר. בגלל שזו הקלה בהגנה, השינוי ייכנס לתוקף בעוד שעה." : status === "saved" && !dirty ? `✔ נשמר. ${saveNote ?? "יגיע למכשירים תוך כ-3 דקות."}` : status && status !== "saved" ? `שגיאה: ${status}` : "יש שינויים שלא נשמרו"}
-        </span>
-        <div className="row">
-          {dirty && <button className="btn" onClick={() => { setS(settings); setStatus(""); }}>בטל</button>}
-          <button className="btn btn-primary" disabled={!dirty || status === "saving"} onClick={save}>שמור</button>
-        </div>
-      </div>
     </section>
   );
 }

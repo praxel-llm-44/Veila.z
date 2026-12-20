@@ -97,7 +97,7 @@ class VeilOverlay(private val service: AccessibilityService) {
         veil.view.isClickable = true
         runCatching { wm.addView(veil.view, lp) }.onSuccess {
             veils[key] = veil
-            PolicyStore.incrementBlocked(service)
+
         }
     }
 
