@@ -1409,6 +1409,47 @@ class MainActivity : Activity() {
         })
     }
 
+    /** Deletes this parent's account to start over: explains what goes, asks to type "מחק". */
+    private fun deleteAccount(m: JSONObject) {
+        val alone = (m.optJSONObject("family")?.optJSONArray("members")?.length() ?: 1) <= 1
+        val kids = m.optJSONArray("children")?.length() ?: 0
+        val what = if (!alone) "רק את/ה תצא/י מהמשפחה והחשבון שלך יימחק. ההורים האחרים והילדים נשארים כמו שהם."
+        else "זה ימחק את החשבון" + (if (kids > 0) ", את הפרופילים של הילדים ($kids), את כל ההגדרות וההיסטוריה" else " ואת כל ההגדרות") +
+            ". הטלפונים של הילדים ישתחררו מהשליטה בבדיקה הבאה שלהם. אי אפשר לבטל את זה."
+        val f = input("הקלידו: מחק")
+        val box = column(0).apply {
+            setPadding(dp(22), dp(8), dp(22), 0)
+            addView(body(what, Ui.TEXT, 14f))
+            addView(label("כדי לאשר, הקלידו: מחק"))
+            addView(f)
+        }
+        val dlg = AlertDialog.Builder(this).setTitle("למחוק את החשבון?").setView(box)
+            .setPositiveButton("מחק לצמיתות", null).setNegativeButton("ביטול", null).create()
+        dlg.setOnShowListener {
+            val ok = dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+            ok.isEnabled = false
+            f.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) { ok.isEnabled = s.toString().trim() == "מחק" }
+            })
+            ok.setOnClickListener {
+                ok.isEnabled = false
+                bg({
+                    Account.api(this, "DELETE", "/api/me?confirm=" + java.net.URLEncoder.encode("מחק", "UTF-8"))
+                    Account.signOut(this)
+                    runCatching { RequestWatcher.cancel(this) }
+                    if (PolicyStore.isManaged(this) && !PolicyStore.isChildDevice(this)) RemoteSync.unpairLocally(this)
+                }, {
+                    dlg.dismiss(); me = null; tab = "kids"
+                    toast("✔ החשבון נמחק. אפשר לפתוח חשבון חדש.")
+                    authMode = "signup"; replace(::welcome)
+                }) { e -> ok.isEnabled = true; toast(e.message ?: "המחיקה נכשלה") }
+            }
+        }
+        dlg.show()
+    }
+
     private fun LinearLayout.profileTab(m: JSONObject) {
         val profile = m.optJSONObject("profile") ?: JSONObject()
         val user = m.optJSONObject("user") ?: JSONObject()
@@ -1483,6 +1524,11 @@ class MainActivity : Activity() {
             val on = VeilaAccessibilityService.running
             addView(body(if (on) "● Veila פעילה כאן" else "○ הסינון לא פעיל בטלפון הזה", if (on) Ui.LIME else Ui.MUTED, 14f))
             addView(button("בדיקת מערכת", Kind.GHOST) { startActivity(Intent(this@MainActivity, TestActivity::class.java)) })
+        })
+        if (profile.optString("account_type") == "parent") addView(card().apply {
+            addView(title("מחיקת החשבון", 18f))
+            addView(body("מוחק את החשבון שלך לגמרי, כדי שאפשר יהיה לפתוח חשבון חדש (גם עם אותו אימייל).", size = 13f))
+            addView(button("מחק את החשבון שלי", Kind.DANGER) { deleteAccount(m) })
         })
         addView(button("התנתק", Kind.DANGER) {
             AlertDialog.Builder(this@MainActivity).setTitle("להתנתק?")

@@ -423,3 +423,4 @@ body { min-height: 100vh; overflow-x: hidden; }
   .nav-links a { display: inline-flex; align-items: center; min-height: 40px; padding: 0 4px; }
   .small-btn, .btn.ghost.small-btn { min-height: 40px; padding-block: 8px; }
 }
+.ok-box { background: rgba(198,244,50,.1); border: 1px solid rgba(198,244,50,.35); color: #c6f432; border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; font-size: 14px; }

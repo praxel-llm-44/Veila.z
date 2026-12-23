@@ -251,5 +251,51 @@ const INVALID = [
     ok(before.replace(/"code[^,]*,/g, "") .length > 0 && JSON.parse(after).settings && JSON.stringify(JSON.parse(after).settings) === JSON.stringify(JSON.parse(before).settings), "broken requests changed nothing");
   }
 
+  /* ---------- H. delete the parent account and start over ---------- */
+  for (let round = 0; round < 12; round++) {
+    const email = `del${round}.${Date.now()}@t.com`;
+    const su = await j(`${SB}/auth/v1/signup`, { method: "POST", body: { email, password: "password123" } });
+    const A = su.d.access_token;
+    await j(`${API}/api/me`, { method: "POST", headers: as(A), body: { name: "דנה", account_type: "parent", pin: "2468" } });
+    const { c, dev } = await kid(A);
+    // A second parent (every other round): the family must stay for them.
+    let B = null;
+    if (round % 2 === 1) {
+      const inv = (await j(`${API}/api/family/invite`, { method: "POST", headers: as(A) })).d;
+      B = await signup();
+      const jr = await j(`${API}/api/family/join`, { method: "POST", headers: as(B), body: { code: inv.code } });
+      ok(jr.s === 200, `round ${round}: second parent joined (${jr.s})`);
+    }
+    for (const [desc, opt] of [["no confirmation", { body: {} }], ["wrong word", { body: { confirm: "delete" } }], ["empty word", { body: { confirm: "" } }], ["broken body", { body: "{" }]]) {
+      const r = await j(`${API}/api/me`, { method: "DELETE", headers: as(A), ...opt });
+      ok(r.s === 400, `round ${round}: ${desc} refused (${r.s})`);
+      ok((await j(`${API}/api/me`, { headers: as(A) })).s === 200, `round ${round}: ${desc}: account still there`);
+    }
+    const none = await j(`${API}/api/me`, { method: "DELETE", body: { confirm: "מחק" } });
+    ok(none.s === 401, `round ${round}: without sign-in → 401 (${none.s})`);
+    const del = round % 3 === 0
+      ? await j(`${API}/api/me?confirm=${encodeURIComponent("מחק")}`, { method: "DELETE", headers: as(A) })
+      : await j(`${API}/api/me`, { method: "DELETE", headers: as(A), body: { confirm: " מחק " } });
+    ok(del.s === 200 && del.d.ok, `round ${round}: account deleted (${del.s} ${del.d.error || ""})`);
+    ok((await j(`${API}/api/me`, { headers: as(A) })).s === 401, `round ${round}: old sign-in no longer works`);
+    const sy = await j(`${API}/api/device/sync`, { method: "POST", headers: as(dev), body: { version: 0 } });
+    if (!B) {
+      ok(sy.s === 401, `round ${round}: the child's phone is released (${sy.s})`);
+      ok((await j(`${API}/api/children/${c.id}`, { method: "PUT", headers: as(A), body: { name: "x" } })).s === 401, `round ${round}: children can't be reached`);
+    } else {
+      ok(sy.s === 200, `round ${round}: with another parent, the child's phone stays (${sy.s})`);
+      const mb = (await j(`${API}/api/me`, { headers: as(B) })).d;
+      ok(mb.children && mb.children.some((x) => x.id === c.id), `round ${round}: the other parent still has the child`);
+      ok(mb.family.members.length === 1 && mb.family.members[0].role === "owner", `round ${round}: the other parent is now the owner`);
+    }
+    // Start over with the same email.
+    const again = await j(`${SB}/auth/v1/signup`, { method: "POST", body: { email, password: "password123" } });
+    ok(again.s === 200 && again.d.access_token, `round ${round}: same email signs up again (${again.s})`);
+    const fresh = (await j(`${API}/api/me`, { headers: as(again.d.access_token) })).d;
+    ok(fresh.family === null && !(fresh.children || []).length, `round ${round}: the new account starts empty`);
+    const setup = await j(`${API}/api/me`, { method: "POST", headers: as(again.d.access_token), body: { name: "דנה", account_type: "parent", pin: "1357" } });
+    ok(setup.s === 200 && setup.d.family && setup.d.family.has_pin, `round ${round}: new account set up`);
+  }
+
   console.log(`server round 4: ${n} checks, ${fails} failed, ${Math.round((Date.now() - t0) / 1000)}s`);
 })();

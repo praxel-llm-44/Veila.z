@@ -63,7 +63,8 @@ async function audit(p, tag, screen) {
     // Sign up as a parent.
     await p.goto(API + "/login");
     await p.fill("input[autocomplete=name]", "דנה");
-    await p.fill("input[type=email]", `ui8${tag}${Date.now()}@x.com`);
+    const myEmail = `ui8${tag}${Date.now()}@x.com`;
+    await p.fill("input[type=email]", myEmail);
     await p.fill("input[type=password]", "password123");
     await p.click("button.btn-primary.wide");
     await p.waitForURL("**/app"); await p.waitForSelector(".choice-card");
@@ -145,6 +146,37 @@ async function audit(p, tag, screen) {
     await audit(p, tag, "child page (after edits)");
     await p.click('button:has-text("חבר")').catch(() => {});
     if (await p.locator(".modal").count()) { await audit(p, tag, "connect from child page"); await p.keyboard.press("Escape"); }
+    // Delete the parent account and start over.
+    await p.click('.tabs button:has-text("פרופיל")');
+    await p.waitForSelector("[data-testid=delete-account]");
+    ok(await p.locator('[data-testid=delete-account] button:has-text("מחק את החשבון שלי")').isVisible(), `${tag}: delete-account button in profile`);
+    await p.click('[data-testid=delete-account] button:has-text("מחק את החשבון שלי")');
+    await p.waitForSelector('[role=dialog][aria-label="מחיקת החשבון"]');
+    await audit(p, tag, "delete account");
+    ok(await p.locator("[data-testid=delete-confirm]").isDisabled(), `${tag}: delete disabled before typing`);
+    ok(await p.locator(".modal").textContent().then((t) => t.includes("2") && t.includes("אי אפשר לבטל")), `${tag}: explains that 2 children and settings go`);
+    await p.fill('[aria-label="הקלידו מחק לאישור"]', "מחקק");
+    ok(await p.locator("[data-testid=delete-confirm]").isDisabled(), `${tag}: wrong word keeps it disabled`);
+    await p.click('.modal button:has-text("ביטול")');
+    ok(!(await p.locator(".modal").count()), `${tag}: cancel closes without deleting`);
+    ok((await fetch(API + "/api/me", { headers: { authorization: `Bearer ${token}` } })).status === 200, `${tag}: still there after cancel`);
+    await p.click('[data-testid=delete-account] button:has-text("מחק את החשבון שלי")');
+    await p.fill('[aria-label="הקלידו מחק לאישור"]', "מחק");
+    ok(await p.locator("[data-testid=delete-confirm]").isEnabled(), `${tag}: typing מחק enables delete`);
+    await p.click("[data-testid=delete-confirm]");
+    await p.waitForURL("**/login**");
+    ok(await p.locator("[data-testid=deleted-note]").isVisible(), `${tag}: says the account was deleted`);
+    ok(await p.waitForSelector('[data-testid="nav-login"]', { timeout: 5000 }).then(() => true, () => false), `${tag}: signed out after deleting`);
+    ok((await fetch(API + "/api/me", { headers: { authorization: `Bearer ${token}` } })).status === 401, `${tag}: old account is gone`);
+    ok((await post("/api/device/sync", { version: 0 }, { authorization: `Bearer ${pr.d.device_token}` })).s === 401, `${tag}: child's phone released`);
+    await audit(p, tag, "after delete");
+    // Start over with the same email.
+    await p.fill("input[autocomplete=name]", "דנה");
+    await p.fill("input[type=email]", myEmail);
+    await p.fill("input[type=password]", "password123");
+    await p.click("button.btn-primary.wide");
+    await p.waitForURL("**/app");
+    ok(await p.waitForSelector(".choice-card", { timeout: 8000 }).then(() => true, () => false), `${tag}: same email starts a fresh account`);
     await ctx.close();
   }
   // Bugs found: small "כניסה" link and "→ חזרה" button on phones, unnamed sign-in fields.

@@ -584,6 +584,59 @@ function Profile({ me, onChange, onError }: { me: Me; onChange: (m: Me) => void;
           </div>
         </div>
       )}
+
+      <DeleteAccount me={me} />
+    </div>
+  );
+}
+
+/** Deletes this parent's account to start over (types "מחק" to confirm). */
+function DeleteAccount({ me }: { me: Me }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [word, setWord] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const alone = (me.family?.members.length ?? 1) <= 1;
+  const kids = me.children?.length ?? 0;
+  async function remove() {
+    setBusy(true); setErr("");
+    try {
+      await api("/api/me", { method: "DELETE", body: { confirm: word } });
+      await signOut().catch(() => {});
+      router.replace("/login?mode=signup&deleted=1");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "המחיקה נכשלה");
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="glass panel danger-zone" data-testid="delete-account">
+      <h3>מחיקת החשבון</h3>
+      <p className="muted small">מוחק את החשבון שלך לגמרי, כדי שאפשר יהיה לפתוח חשבון חדש (גם עם אותו אימייל).</p>
+      <button className="btn danger" onClick={() => setOpen(true)}>מחק את החשבון שלי</button>
+      {open && (
+        <div className="modal-bg" onClick={() => !busy && setOpen(false)}>
+          <div className="modal glass" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="מחיקת החשבון">
+            <h3>למחוק את החשבון?</h3>
+            {alone ? (
+              <p>זה ימחק את החשבון{kids ? `, ${kids === 1 ? "את הפרופיל של הילד" : `את ${kids} הפרופילים של הילדים`}, את כל ההגדרות וההיסטוריה` : " ואת כל ההגדרות"}. הטלפונים של הילדים ישתחררו מהשליטה בבדיקה הבאה שלהם. אי אפשר לבטל את זה.</p>
+            ) : (
+              <p>רק את/ה תצא/י מהמשפחה והחשבון שלך יימחק. ההורים האחרים והילדים נשארים כמו שהם.</p>
+            )}
+            <label className="field">כדי לאשר, הקלידו: <b>מחק</b>
+              <input className="input" aria-label="הקלידו מחק לאישור" value={word} onChange={(e) => setWord(e.target.value)} autoFocus />
+            </label>
+            {err && <p className="err" role="alert">{err}</p>}
+            <div className="row">
+              <button className="btn" disabled={busy} onClick={() => setOpen(false)}>ביטול</button>
+              <button className="btn danger" disabled={word.trim() !== "מחק" || busy} onClick={remove} data-testid="delete-confirm">
+                {busy ? <span className="spin" /> : "מחק לצמיתות"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

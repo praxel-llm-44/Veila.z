@@ -61,6 +61,12 @@ export async function userFromToken(token: string): Promise<AuthUser | null> {
   return u.id ? { id: u.id, email: u.email ?? "" } : null;
 }
 
+/** Deletes a sign-in for good (admin API, secret key). */
+export async function deleteAuthUser(userId: string): Promise<void> {
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/admin/users/${userId}`, { method: "DELETE", headers: secretHeaders(), cache: "no-store" });
+  if (!res.ok && res.status !== 404) throw new HttpError(502, "מחיקת החשבון לא הושלמה. נסו שוב בעוד דקה.");
+}
+
 /** Emails of family members, for the profile screen (admin API, secret key). */
 export async function emailOf(userId: string): Promise<string> {
   try {

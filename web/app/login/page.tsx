@@ -85,6 +85,7 @@ function Login() {
           </>
         ) : (
           <>
+            {q.get("deleted") && mode === "signup" && <p className="ok-box" role="status" data-testid="deleted-note">✔ החשבון נמחק. אפשר לפתוח חשבון חדש.</p>}
             <h1>
               {mode === "signup" ? "מתחילים בחינם" : mode === "login" ? "ברוכים השבים" : mode === "forgot" ? "שכחתי סיסמה" : "סיסמה חדשה"}
             </h1>

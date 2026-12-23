@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { overview, PIN_RE, requireUser, setPin, setupAccount, updateProfile } from "@/lib/server/accounts";
+import { deleteAccount, overview, PIN_RE, requireUser, setPin, setupAccount, updateProfile } from "@/lib/server/accounts";
 import { HttpError } from "@/lib/server/supabase";
 import { body, handle, json, preflight } from "@/lib/server/http";
 
@@ -32,5 +32,18 @@ export async function POST(req: Request) {
       }
     }
     return json(await overview(await requireUser(req)));
+  });
+}
+
+/** Deletes the signed-in parent's account, to start over. Needs {"confirm": "מחק"} or ?confirm=מחק. */
+export async function DELETE(req: Request) {
+  return handle(async () => {
+    const s = await requireUser(req);
+    // The confirmation word comes in the body, or as ?confirm= (some phones can't send a body with DELETE).
+    const fromQuery = new URL(req.url).searchParams.get("confirm");
+    const { confirm } = fromQuery !== null ? { confirm: fromQuery } : z.object({ confirm: z.string() }).parse(await body(req));
+    if (confirm.trim() !== "מחק") throw new HttpError(400, "כדי למחוק את החשבון צריך להקליד: מחק");
+    await deleteAccount(s);
+    return json({ ok: true });
   });
 }

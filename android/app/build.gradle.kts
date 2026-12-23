@@ -11,8 +11,8 @@ android {
         applicationId = "app.veila"
         minSdk = 30
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.8.0"
+        versionCode = 13
+        versionName = "0.8.1"
         buildConfigField("String", "API_BASE", "\"https://web-eosin-eta-59.vercel.app\"")
     }
 

@@ -57,6 +57,12 @@ http.createServer((req, res) => {
       return send(200, { access_token: t, refresh_token: "r" + t, expires_in: 3600, user: { id: user.id, email: user.email } });
     }
     if (p === "/auth/v1/user") { const id = tokens[(req.headers.authorization || "").slice(7)]; const user = users.find((x) => x.id === id); return user ? send(200, { id: user.id, email: user.email }) : send(401, { msg: "bad" }); }
+    if (p.startsWith("/auth/v1/admin/users/") && req.method === "DELETE") {
+      if (req.headers.apikey !== "sb_secret_test") return send(401, { msg: "no key" });
+      const i = users.findIndex((x) => x.id === p.split("/").pop()); if (i < 0) return send(404, { msg: "not found" });
+      const id = users[i].id; users.splice(i, 1); for (const t of Object.keys(tokens)) if (tokens[t] === id) delete tokens[t];
+      return send(200, {});
+    }
     if (p.startsWith("/auth/v1/admin/users/")) { const user = users.find((x) => x.id === p.split("/").pop()); return send(200, { email: user?.email }); }
     if (p === "/auth/v1/logout" || p === "/auth/v1/resend" || p === "/auth/v1/recover") return send(204);
     if (p === "/__mode") { legacy = !!b.legacy; return send(200, { legacy }); }

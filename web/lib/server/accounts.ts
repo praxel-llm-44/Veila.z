@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { db, emailOf, eq, HttpError, userFromToken, type AuthUser } from "./supabase";
+import { db, deleteAuthUser, emailOf, eq, HttpError, userFromToken, type AuthUser } from "./supabase";
 import { isLooser, ReportSchema, settingsFor, SettingsSchema, type Preset, type Report, type Settings } from "./settings";
 
 /* Accounts, families, children and devices, stored in Supabase. Only this server touches the tables. */
@@ -409,6 +409,35 @@ export async function removeMember(familyId: string, actor: string, userId: stri
   if (members.find((m) => m.user_id === userId)?.role === "owner") throw new HttpError(400, "אי אפשר להסיר את בעל החשבון");
   await db.remove("family_members", `family_id=${eq(familyId)}&user_id=${eq(userId)}`);
   await db.update("profiles", `user_id=${eq(userId)}`, { family_id: null });
+}
+
+/**
+ * Deletes the signed-in parent's account so they can start over. If they are the family's only
+ * parent, the whole family goes with it: children, settings, codes, history, and the children's
+ * phones are released (on their next check they leave parent control). If other parents remain,
+ * only this parent leaves and the family stays with them.
+ */
+export async function deleteAccount(s: Session) {
+  const familyId = s.profile?.family_id;
+  if (familyId) {
+    const members = await db.select<{ user_id: string; role: string }>("family_members", `family_id=${eq(familyId)}`);
+    const others = members.filter((m) => m.user_id !== s.user.id);
+    if (others.length === 0) {
+      // Children first: their devices, requests and history go with them (also without database cascades).
+      for (const t of ["requests", "activity", "codes", "devices", "children", "family_members"]) {
+        await db.remove(t, `family_id=${eq(familyId)}`).catch((e) => { if (t !== "requests") throw e; });
+      }
+      await db.remove("families", `id=${eq(familyId)}`);
+    } else {
+      await db.remove("family_members", `family_id=${eq(familyId)}&user_id=${eq(s.user.id)}`);
+      if (members.find((m) => m.user_id === s.user.id)?.role === "owner") {
+        await db.update("family_members", `family_id=${eq(familyId)}&user_id=${eq(others[0].user_id)}`, { role: "owner" });
+      }
+      await log(familyId, null, "member", `${s.profile?.name || "הורה"} מחק את החשבון שלו`);
+    }
+  }
+  await db.remove("profiles", `user_id=${eq(s.user.id)}`);
+  await deleteAuthUser(s.user.id);
 }
 
 /* ------------------------------------------------------------------ devices */
