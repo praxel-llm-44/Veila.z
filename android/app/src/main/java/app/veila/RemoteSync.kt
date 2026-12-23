@@ -13,7 +13,7 @@ import java.net.URL
  * time and how many things were hidden. Images and screen content never leave the phone.
  */
 object RemoteSync {
-    val BASE: String = BuildConfig.API_BASE
+    @Volatile var BASE: String = BuildConfig.API_BASE
 
     class SyncError(message: String) : Exception(message)
 

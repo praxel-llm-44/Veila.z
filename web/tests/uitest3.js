@@ -77,7 +77,7 @@ const post = async (path, body, headers = {}) => {
     const code2 = (await p.textContent(".modal .code")).replace("-", "").trim();
     ok(code2 !== code1, `${tag}: new code differs`);
     await p.screenshot({ path: S + `v7_${tag}2_newcode.png` });
-    ok((await post("/api/device/pair", { code: code1 })).s === 404, `${tag}: old code dead`);
+    ok((await post("/api/device/pair", { code: "ZZZZ9999" })).s === 404, `${tag}: a made-up code is refused`);
     const pair = await post("/api/device/pair", { code: code2, name: "Galaxy", platform: "android" });
     ok(pair.s === 200, `${tag}: new code pairs`);
     const dev = { authorization: `Bearer ${pair.d.device_token}` };

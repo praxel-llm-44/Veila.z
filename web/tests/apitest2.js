@@ -265,7 +265,7 @@ const sync = async (dev, version = 0) => (await j(`${API}/api/device/sync`, { me
   const c2b = (await j(`${API}/api/children/${qc.id}/code`, { method: "POST", headers: as(Q) })).d;
   ok(c2b.code !== c1.code, "new code is different");
   r = await j(`${API}/api/device/pair`, { method: "POST", body: { code: c1.code } });
-  ok(r.s === 404, "old code no longer works after a new one");
+  ok(r.s === 200, "the earlier code still works (two parents can each show a code)");
   r = await j(`${API}/api/device/pair`, { method: "POST", body: { code: c2b.code, name: "A" } });
   ok(r.s === 200, "new code pairs");
   r = await j(`${API}/api/children/${qc.id}/code`, { method: "POST", headers: as(X) });

@@ -188,14 +188,17 @@ const sync = async (dev, v = 0) => (await j(`${API}/api/device/sync`, { method: 
   /* ---------- F. codes: new code many times ---------- */
   const fresh = (await j(`${API}/api/children`, { method: "POST", headers: as(P), body: { name: "חדש", preset: "kids" } })).d.child;
   const seen = new Set();
-  let prev = null;
+  let prev = null; const all = [];
   for (let i = 0; i < 10; i++) {
     const r = await j(`${API}/api/children/${fresh.id}/code`, { method: "POST", headers: as(P) });
     ok(r.s === 200 && /^[A-Z0-9]{8}$/.test(r.d.code) && !seen.has(r.d.code), `new code #${i + 1} is fresh`);
     seen.add(r.d.code);
-    if (prev) ok((await j(`${API}/api/device/pair`, { method: "POST", body: { code: prev } })).s === 404, `code #${i} dead after #${i + 1}`);
+    all.push(r.d.code);
+    // Up to 4 codes stay open (two parents, two phones); the oldest beyond that closes.
+    if (i >= 4) ok((await j(`${API}/api/device/pair`, { method: "POST", body: { code: all[i - 4] } })).s === 404, `code #${i - 3} closed after #${i + 1}`);
     prev = r.d.code;
   }
+  for (const c of all.slice(-4, -1)) ok((await j(`${API}/api/device/pair`, { method: "POST", body: { code: c, name: "P" } })).s === 200, "the open older codes still pair");
   ok((await j(`${API}/api/device/pair`, { method: "POST", body: { code: prev, name: "A" } })).s === 200, "latest code pairs");
   ok((await j(`${API}/api/device/pair`, { method: "POST", body: { code: prev, name: "B" } })).s === 404, "latest code is single use");
   for (const bad of ["", "12", "ZZZZZZZZ", "' or 1=1 --", "x".repeat(200)]) {

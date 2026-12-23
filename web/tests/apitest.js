@@ -1,7 +1,7 @@
 const SB = "http://127.0.0.1:54321", API = "http://localhost:3100";
 let fails = 0; const ok = (c, m) => { console.log((c ? "✔ " : "✘ ") + m); if (!c) fails++; };
 async function j(url, opt = {}) { const r = await fetch(url, { ...opt, headers: { "content-type": "application/json", ...(opt.headers || {}) }, body: opt.body ? JSON.stringify(opt.body) : undefined }); const t = await r.text(); let d = {}; try { d = JSON.parse(t); } catch {} return { s: r.status, d }; }
-const signup = async (email) => (await j(`${SB}/auth/v1/signup`, { method: "POST", body: { email, password: "password123" } })).d.access_token;
+const RUN = Date.now(); const signup = async (email) => (await j(`${SB}/auth/v1/signup`, { method: "POST", body: { email: email.replace("@", "." + RUN + "@"), password: "password123" } })).d.access_token;
 const as = (t) => ({ authorization: `Bearer ${t}` });
 (async () => {
   const A = await signup("a@x.com");
@@ -41,7 +41,7 @@ const as = (t) => ({ authorization: `Bearer ${t}` });
   r = await j(`${API}/api/family/invite`, { method: "POST", headers: as(A) }); ok(r.s === 200 && r.d.link.includes("invite="), "invite parent");
   const B = await signup("b@x.com");
   r = await j(`${API}/api/family/join`, { method: "POST", headers: as(B), body: { code: r.d.code } }); ok(r.s === 200 && r.d.children.length === 1 && r.d.family.members.length === 2, "second parent joins and sees child");
-  ok(r.d.family.members.some((m) => m.email === "a@x.com"), "member emails shown");
+  ok(r.d.family.members.some((m) => m.email === `a.${RUN}@x.com`), "member emails shown");
   r = await j(`${API}/api/children/${child}`, { method: "PUT", headers: as(B), body: { pass_minutes: 0 } }); ok(r.s === 200, "second parent can act");
   r = await j(`${API}/api/me`, { headers: as(A) }); ok(r.d.activity.length >= 5, `activity feed (${r.d.activity.length})`);
   const devId = dev.split(".")[0];

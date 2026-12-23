@@ -20,7 +20,10 @@ android {
 
     androidResources { noCompress += "tflite" }
 
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { it.systemProperty("veila.live", System.getenv("VEILA_LIVE") ?: "") }
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -47,7 +47,7 @@ export const db = {
 
 export const eq = (v: string) => `eq.${encodeURIComponent(v)}`;
 
-export type AuthUser = { id: string; email: string };
+export type AuthUser = { id: string; email: string; name?: string };
 
 /** The signed-in user behind an access token from Supabase Auth, or null. */
 export async function userFromToken(token: string): Promise<AuthUser | null> {
@@ -57,8 +57,9 @@ export async function userFromToken(token: string): Promise<AuthUser | null> {
     cache: "no-store",
   });
   if (!res.ok) return null;
-  const u = (await res.json()) as { id?: string; email?: string };
-  return u.id ? { id: u.id, email: u.email ?? "" } : null;
+  const u = (await res.json()) as { id?: string; email?: string; user_metadata?: { name?: unknown } };
+  const name = typeof u.user_metadata?.name === "string" ? u.user_metadata.name.trim().slice(0, 60) : "";
+  return u.id ? { id: u.id, email: u.email ?? "", name } : null;
 }
 
 /** Deletes a sign-in for good (admin API, secret key). */

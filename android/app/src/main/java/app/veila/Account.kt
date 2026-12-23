@@ -13,7 +13,7 @@ import java.net.URL
 object Account {
     private const val SUPABASE_URL = "https://rxibebuzchrdqtuuuswm.supabase.co"
     private const val SUPABASE_KEY = "sb_publishable_ZGQbWvQRiJDdWSDsiKRXLA_uGrCGpNW"
-    val BASE: String = BuildConfig.API_BASE
+    @Volatile var BASE: String = BuildConfig.API_BASE
 
     class ApiError(message: String, val status: Int = 0) : Exception(message)
 

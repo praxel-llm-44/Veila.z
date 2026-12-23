@@ -7,7 +7,7 @@ sleep 1
 cd /home/user/veila.z/web
 export NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321 SUPABASE_URL=http://127.0.0.1:54321 SUPABASE_SECRET_KEY=sb_secret_test
 [ "$1" != "nobuild" ] && { npm run build > $SP/build.log 2>&1 || { tail -20 $SP/build.log; exit 1; }; }
-pgrep -f mocksb.js >/dev/null || (cd $SP && nohup node mocksb.js > mock.log 2>&1 &)
+pgrep -f mocksb.js >/dev/null || (cd $SP && MOCK_LAG=${MOCK_LAG:-0} nohup node mocksb.js > mock.log 2>&1 &)
 nohup npx next start -p 3100 > $SP/next.log 2>&1 &
 echo $! > $SP/next.pid
 sleep 5; curl -s localhost:3100/api/health; echo

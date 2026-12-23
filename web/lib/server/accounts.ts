@@ -92,6 +92,7 @@ export async function requireFamily(req: Request): Promise<Session & { profile: 
 
 /** First run after sign-up: the user picks a name and whether Veila is for their children or for themselves. */
 export async function setupAccount(user: AuthUser, name: string, type: "parent" | "self", pin?: string): Promise<void> {
+  name = name || user.name || "";
   const existing = await db.one<Profile>("profiles", `user_id=${eq(user.id)}`);
   if (existing?.family_id) {
     await db.update("profiles", `user_id=${eq(user.id)}`, { name });
@@ -293,7 +294,7 @@ export type ChildPatch = {
   cancel_pending?: boolean;
 };
 
-export async function updateChild(familyId: string, id: string, patch: ChildPatch, who: string) {
+export async function updateChild(familyId: string, id: string, patch: ChildPatch, who: string, retry = 0) {
   const c = await applyDuePending(await ownedChild(familyId, id));
   const row: Record<string, unknown> = {};
   const now = Date.now();
@@ -303,17 +304,17 @@ export async function updateChild(familyId: string, id: string, patch: ChildPatc
   if (patch.lock_minutes !== undefined) {
     row.lock_until = patch.lock_minutes > 0 ? iso(now + patch.lock_minutes * 60_000) : null;
     if (patch.lock_minutes > 0) row.pass_until = null;
-    await log(familyId, id, "lock", patch.lock_minutes > 0 ? `${who} נעל את המכשיר ל-${patch.lock_minutes} דקות` : `${who} ביטל את הנעילה`);
+    if (!retry) await log(familyId, id, "lock", patch.lock_minutes > 0 ? `${who} נעל את המכשיר ל-${patch.lock_minutes} דקות` : `${who} ביטל את הנעילה`);
   }
   if (patch.pass_minutes !== undefined) {
     const base = Math.max(now, ms(c.pass_until));
     row.pass_until = patch.pass_minutes > 0 ? iso(base + patch.pass_minutes * 60_000) : null;
     if (patch.pass_minutes > 0) row.lock_until = null;
-    await log(familyId, id, "pass", patch.pass_minutes > 0 ? `${who} נתן עוד ${patch.pass_minutes} דקות` : `${who} סיים את הזמן הנוסף`);
+    if (!retry) await log(familyId, id, "pass", patch.pass_minutes > 0 ? `${who} נתן עוד ${patch.pass_minutes} דקות` : `${who} סיים את הזמן הנוסף`);
   }
   if (patch.free_minutes !== undefined) {
     row.free_until = patch.free_minutes > 0 ? iso(now + patch.free_minutes * 60_000) : null;
-    await log(familyId, id, "pass", patch.free_minutes > 0 ? `${who} השהה את הסינון ל-${patch.free_minutes} דקות` : `${who} החזיר את הסינון`);
+    if (!retry) await log(familyId, id, "pass", patch.free_minutes > 0 ? `${who} השהה את הסינון ל-${patch.free_minutes} דקות` : `${who} החזיר את הסינון`);
   }
   if (patch.cancel_pending) {
     row.pending = null;
@@ -330,7 +331,7 @@ export async function updateChild(familyId: string, id: string, patch: ChildPatc
       row.pending = next;
       row.pending_at = iso(now + SELF_COOLDOWN_MS);
       note = "pending";
-      await log(familyId, id, "settings", "הקלה בהגנה נשמרה ותיכנס לתוקף בעוד שעה");
+      if (!retry) await log(familyId, id, "settings", "הקלה בהגנה נשמרה ותיכנס לתוקף בעוד שעה");
     } else {
       row.settings = next;
       row.version = c.version + 1;
@@ -340,7 +341,17 @@ export async function updateChild(familyId: string, id: string, patch: ChildPatc
       if (!(await recentlyLogged(familyId, id, "settings", 10 * 60_000))) await log(familyId, id, "settings", `${who} עדכן את ההגדרות`);
     }
   }
-  const updated = Object.keys(row).length ? (await db.update<Child>("children", `id=${eq(id)}`, row))[0] : c;
+  let updated = c;
+  if (Object.keys(row).length) {
+    // A settings change only lands on the version it was based on: if the other parent saved in
+    // the meantime, take theirs as the base and save again, so every device sees each change.
+    const [u] = await db.update<Child>("children", `id=${eq(id)}` + (row.version !== undefined ? `&version=eq.${c.version}` : ""), row);
+    if (!u) {
+      if (retry >= 5) throw new HttpError(409, "ההגדרות השתנו במקביל. נסו שוב.");
+      return updateChild(familyId, id, patch, who, retry + 1);
+    }
+    updated = u;
+  }
   const devices = await db.select<DeviceRow>("devices", `child_id=${eq(id)}`);
   return { child: publicChild(updated, devices), note };
 }
@@ -356,8 +367,10 @@ export async function deleteChild(familyId: string, id: string) {
 export async function deviceCode(familyId: string, childId: string) {
   await ownedChild(familyId, childId);
   await db.remove("codes", `expires_at=lt.${encodeURIComponent(iso(Date.now()))}`);
-  // A new code replaces the previous one for this child.
-  await db.remove("codes", `kind=eq.device&child_id=${eq(childId)}`);
+  // Several codes may be open for one child (two parents, two phones): each works until used or
+  // expired. At most 4 open at once (this one and the 3 before it).
+  const open = await db.select<{ code: string }>("codes", `kind=eq.device&child_id=${eq(childId)}&order=created_at.desc&select=code`);
+  for (const old of open.slice(3)) await db.remove("codes", `code=${eq(old.code)}`);
   const code = newCode();
   await db.insert("codes", { code, kind: "device", family_id: familyId, child_id: childId, expires_at: iso(Date.now() + DEVICE_CODE_TTL) });
   return { code, expires_at: Date.now() + DEVICE_CODE_TTL };
@@ -396,10 +409,11 @@ export async function joinFamily(s: Session, raw: string) {
     await db.remove("family_members", `family_id=${eq(old)}&user_id=${eq(s.user.id)}`);
     if (members.length <= 1) await db.remove("families", `id=${eq(old)}`);
   }
-  await db.upsert("profiles", { user_id: s.user.id, family_id: row.family_id, account_type: "parent", name: s.profile?.name ?? "" });
+  // The name typed at sign-up comes along, so the other parent sees who joined.
+  await db.upsert("profiles", { user_id: s.user.id, family_id: row.family_id, account_type: "parent", name: s.profile?.name || s.user.name || "" });
   await db.upsert("family_members", { family_id: row.family_id, user_id: s.user.id, role: "parent" });
   await db.remove("codes", `code=${eq(row.code)}`);
-  await log(row.family_id, null, "member", `${s.profile?.name || s.user.email} הצטרף כהורה`);
+  await log(row.family_id, null, "member", `${s.profile?.name || s.user.name || s.user.email} הצטרף כהורה`);
 }
 
 export async function removeMember(familyId: string, actor: string, userId: string) {
@@ -539,6 +553,13 @@ export async function decideRequest(familyId: string, id: string, approve: boole
   const r = await db.one<RequestRow>("requests", `id=${eq(id)}&family_id=${eq(familyId)}`);
   if (!r) throw new HttpError(404, "הבקשה לא נמצאה");
   if (r.status !== "pending") return publicRequest(r);
+  // Claim the request first, so two parents answering at the same moment grant it once.
+  const [claimed] = await db.update<RequestRow>("requests", `id=${eq(id)}&status=eq.pending`, {
+    status: approve ? "approved" : "denied",
+    answer: approve ? "" : "ההורה לא אישר",
+    decided_at: iso(Date.now()),
+  });
+  if (!claimed) return publicRequest((await db.one<RequestRow>("requests", `id=${eq(id)}`)) ?? r);
   let answer = "";
   if (approve) {
     const c = await ownedChild(familyId, r.child_id);
@@ -549,7 +570,8 @@ export async function decideRequest(familyId: string, id: string, approve: boole
     } else if (r.kind === "content") {
       await updateChild(familyId, c.id, { free_minutes: m }, who);
       answer = `הסינון הושהה ל-${m} דקות`;
-    } else {
+    } else for (let tries = 0; ; tries++) {
+      const c = await ownedChild(familyId, r.child_id);
       const p = c.settings.policy;
       const t = r.target.toLowerCase();
       const settings = structuredClone(c.settings);
@@ -562,14 +584,11 @@ export async function decideRequest(familyId: string, id: string, approve: boole
         answer = `${r.target} פתוחה עכשיו`;
       }
       // A parent's approval applies at once, also in self mode.
-      await db.update("children", `id=${eq(c.id)}`, { settings, version: c.version + 1 });
+      const [done] = await db.update<Child>("children", `id=${eq(c.id)}&version=eq.${c.version}`, { settings, version: c.version + 1 });
+      if (done || tries >= 5) break;
     }
   }
-  const [u] = await db.update<RequestRow>("requests", `id=${eq(id)}`, {
-    status: approve ? "approved" : "denied",
-    answer: approve ? answer : "ההורה לא אישר",
-    decided_at: iso(Date.now()),
-  });
+  const [u] = approve ? await db.update<RequestRow>("requests", `id=${eq(id)}`, { answer }) : [claimed];
   await log(familyId, r.child_id, "request", `${who} ${approve ? "אישר" : "דחה"} בקשה: ${KIND_TEXT[r.kind]}${r.target ? ` (${r.target})` : ""}`);
   return publicRequest(u ?? r);
 }

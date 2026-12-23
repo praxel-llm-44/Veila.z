@@ -5,6 +5,8 @@ const db = { families: [], profiles: [], family_members: [], children: [], devic
 const users = []; const tokens = {};
 let seq = 1;
 let legacy = false;
+// Random delay per request (ms), to bring out races between two parents and several devices.
+const LAG = +(process.env.MOCK_LAG || 0);
 const defaults = {
   families: () => ({ id: crypto.randomUUID(), name: "", pin_hash: "", pin_salt: "", created_at: new Date().toISOString() }),
   profiles: () => ({ name: "", account_type: "parent", family_id: null, plan: "trial", trial_ends_at: new Date(Date.now() + 30 * 864e5).toISOString(), created_at: new Date().toISOString() }),
@@ -37,14 +39,14 @@ function filt(rows, q) {
   return rows;
 }
 http.createServer((req, res) => {
-  let body = ""; req.on("data", (c) => (body += c)); req.on("end", () => {
+  let body = ""; req.on("data", (c) => (body += c)); req.on("end", () => setTimeout(() => {
     const u = new URL(req.url, "http://x"); const send = (s, o) => { res.writeHead(s, { "content-type": "application/json", "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" }); res.end(o === undefined ? "" : JSON.stringify(o)); };
     if (req.method === "OPTIONS") return send(204);
     const b = body ? JSON.parse(body) : {};
     const p = u.pathname;
     if (p === "/auth/v1/signup") {
       if (users.find((x) => x.email === b.email)) return send(422, { error_code: "user_already_exists", msg: "exists" });
-      const user = { id: crypto.randomUUID(), email: b.email, password: b.password, confirmed: !process.env.CONFIRM };
+      const user = { id: crypto.randomUUID(), email: b.email, password: b.password, name: (b.data && b.data.name) || "", confirmed: !process.env.CONFIRM };
       users.push(user);
       if (!user.confirmed) return send(200, { id: user.id, email: user.email });
       const t = crypto.randomUUID(); tokens[t] = user.id;
@@ -56,7 +58,7 @@ http.createServer((req, res) => {
       const t = crypto.randomUUID(); tokens[t] = user.id;
       return send(200, { access_token: t, refresh_token: "r" + t, expires_in: 3600, user: { id: user.id, email: user.email } });
     }
-    if (p === "/auth/v1/user") { const id = tokens[(req.headers.authorization || "").slice(7)]; const user = users.find((x) => x.id === id); return user ? send(200, { id: user.id, email: user.email }) : send(401, { msg: "bad" }); }
+    if (p === "/auth/v1/user") { const id = tokens[(req.headers.authorization || "").slice(7)]; const user = users.find((x) => x.id === id); return user ? send(200, { id: user.id, email: user.email, user_metadata: { name: user.name } }) : send(401, { msg: "bad" }); }
     if (p.startsWith("/auth/v1/admin/users/") && req.method === "DELETE") {
       if (req.headers.apikey !== "sb_secret_test") return send(401, { msg: "no key" });
       const i = users.findIndex((x) => x.id === p.split("/").pop()); if (i < 0) return send(404, { msg: "not found" });
@@ -102,5 +104,5 @@ http.createServer((req, res) => {
       }
     }
     send(404, { message: "not found " + p });
-  });
+  }, LAG ? Math.random() * LAG : 0));
 }).listen(54321, () => console.log("mock supabase on 54321"));
