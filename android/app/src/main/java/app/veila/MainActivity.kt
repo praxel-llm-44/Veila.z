@@ -235,10 +235,11 @@ class MainActivity : Activity() {
             val r = runCatching(work)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                r.onSuccess(done).onFailure { e ->
+                // The screens share the process with the protection: a screen bug must not take it down.
+                r.onSuccess { v -> try { done(v) } catch (t: Throwable) { android.util.Log.w("Veila", "screen update failed", t); toast("משהו השתבש. נסו שוב.") } }.onFailure { e ->
                     if (e is Account.ApiError && e.status == 401 && !Account.signedIn(this) && !PolicyStore.isChildDevice(this) && parentOnDevice == null && parentPin == null) {
                         toast("צריך להתחבר מחדש"); me = null; replace(::welcome)
-                    } else failed(e)
+                    } else try { failed(e) } catch (t: Throwable) { android.util.Log.w("Veila", "error screen failed", t) }
                 }
             }
         }.start()
@@ -486,6 +487,22 @@ class MainActivity : Activity() {
     }
 
     /** The one step a device needs: switching Veila on in Accessibility. */
+    /**
+     * Before sending anyone to switch on the accessibility service: what Veila reads, what stays
+     * on the phone and what goes to the parent. Asked once; "לא עכשיו" sends nobody anywhere.
+     */
+    private fun disclosureThen(go: () -> Unit) {
+        val prefs = PolicyStore.prefs(this)
+        if (prefs.getBoolean(KEY_A11Y_CONSENT, false)) return go()
+        val text = column(0).apply {
+            setPadding(dp(22), dp(8), dp(22), 0)
+            addView(body(DISCLOSURE, Ui.TEXT, 14f))
+        }
+        AlertDialog.Builder(this).setTitle("לפני ההפעלה: מה Veila עושה").setView(android.widget.ScrollView(this).apply { addView(text) })
+            .setPositiveButton("מסכים, המשך") { _, _ -> prefs.edit().putBoolean(KEY_A11Y_CONSENT, true).apply(); go() }
+            .setNegativeButton("לא עכשיו", null).show()
+    }
+
     private fun enableService() = screen {
         gravity = Gravity.CENTER_HORIZONTAL
         addView(space(24))
@@ -497,7 +514,7 @@ class MainActivity : Activity() {
             addView(card(16).apply {
                 addView(body("1. לוחצים \"פתח הגדרות נגישות\".\n2. \"אפליקציות מותקנות\" ← Veila ← מפעילים.\n3. אם המתג אפור: חוזרים, לוחצים \"המתג אפור?\" ← ⋮ למעלה ← \"אפשר הגדרות מוגבלות\", ומנסים שוב.", Ui.TEXT, 14f))
             })
-            addView(button("פתח הגדרות נגישות", Kind.PRIMARY) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+            addView(button("פתח הגדרות נגישות", Kind.PRIMARY) { disclosureThen { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } })
             addView(button("המתג אפור?", Kind.GHOST) {
                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             })
@@ -794,7 +811,7 @@ class MainActivity : Activity() {
             })
             addView(button("⚙ עריכת ההגדרות של $childName", Kind.SECONDARY) { go { editorScreen(childId, childName, onDevice = true) } })
             addView(button("בדיקת מערכת", Kind.GHOST) { startActivity(Intent(this@MainActivity, TestActivity::class.java)) })
-            addView(button("הגדרות נגישות", Kind.GHOST) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+            addView(button("הגדרות נגישות", Kind.GHOST) { disclosureThen { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } })
             addView(button("🚪 יציאה ממצב הורה", Kind.PRIMARY) { endParentMode() })
             addView(body("כדי לנתק את המכשיר לגמרי: מהאפליקציה בטלפון של ההורה או מהאתר.", size = 12f).apply { gravity = Gravity.CENTER })
         }
@@ -1724,3 +1741,13 @@ class MainActivity : Activity() {
         private val REQUEST_VERB = mapOf("time" to "מבקש עוד זמן", "site" to "מבקש לפתוח אתר", "app" to "מבקש לפתוח אפליקציה", "content" to "מבקש לראות תוכן שנחסם")
     }
 }
+
+internal const val KEY_A11Y_CONSENT = "a11y_consent"
+
+/** Shown before the accessibility service is switched on (Google Play's prominent disclosure). */
+internal const val DISCLOSURE = "Veila משתמשת בשירות הנגישות של אנדרואיד כדי לראות מה מוצג במסך, וכך להסתיר תוכן לא מתאים, לחסום אתרים, חיפושים ואפליקציות שנבחרו, ולמדוד זמן מסך.\n\n" +
+    "• התמונות והטקסט שעל המסך נבדקים בטלפון עצמו ולא נשלחים לשום מקום.\n" +
+    "• להורה (אם המכשיר מחובר) נשלחים רק: כמה דברים הוסתרו, כמה זמן השתמשו בכל אפליקציה, רשימת האפליקציות המותקנות, דגם הטלפון, ובקשות שהילד שולח בעצמו.\n" +
+    "• Veila לא קוראת סיסמאות, לא מקליטה ולא שומרת צילומי מסך.\n\n" +
+    "אפשר לכבות את השירות בכל רגע בהגדרות הנגישות (בטלפון של ילד: עם קוד ההורה)."
+

@@ -43,9 +43,9 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     private var objects: ObjectClassifier? = null
     private lateinit var policy: Policy
 
-    private val main = Handler(Looper.getMainLooper())
+    private val main = SafeHandler(Looper.getMainLooper())
     private val workerThread = HandlerThread("veila-scan").apply { start() }
-    private val worker = Handler(workerThread.looper)
+    private val worker = SafeHandler(workerThread.looper)
     private val screenshotExecutor = Executors.newSingleThreadExecutor()
 
     /** Scan cadence chosen by the user: battery saver .. maximum. */
@@ -54,6 +54,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
     private var scanPending = false
     private var scanning = false
+    private var scanningSince = 0L
     private var lastScreenshotAt = 0L
     private var foregroundPackage: String? = null
     /** Which of our own screens is open (only the system check is scanned). */
@@ -102,6 +103,12 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        // One bad screen must never take the protection down: if the service crashed a few
+        // times, Android would switch it off for good.
+        try { handleEvent(event) } catch (t: Throwable) { Log.w(TAG, "event failed", t); scanPending = false }
+    }
+
+    private fun handleEvent(event: AccessibilityEvent) {
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 // Our own activities tell us whether the system-check screen is open.
@@ -268,7 +275,9 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         if (!PolicyStore.isChildDevice(this) || PolicyStore.parentUnlocked(this)) return false
         val guarded = pkg == "com.android.settings" || pkg.contains("packageinstaller") ||
             pkg == "com.samsung.android.settings" || pkg == "com.google.android.permissioncontroller" ||
-            pkg == "com.samsung.accessibility"
+            pkg == "com.samsung.accessibility" ||
+            // Samsung's Device care (force stop, sleeping apps) and the Play Store's uninstall button.
+            pkg == "com.samsung.android.lool" || pkg == "com.android.vending"
         if (!guarded) return false
         val name = getString(R.string.app_name)
         var found = false
@@ -300,6 +309,8 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
                 ?.root?.packageName?.toString()
 
     private fun scan() {
+        // A scan that never reported back (a lost screenshot callback) must not stop scanning for good.
+        if (scanning && SystemClock.uptimeMillis() - scanningSince > 6_000) scanning = false
         if (scanning) { requestScan(speed.debounceMs); return }
 
         val pkg = activeAppPackage()
@@ -432,14 +443,20 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         if (wait > 0) { requestScan(wait); return }
 
         scanning = true
+        scanningSince = SystemClock.uptimeMillis()
         lastScreenshotAt = SystemClock.uptimeMillis()
         takeScreenshot(Display.DEFAULT_DISPLAY, screenshotExecutor, object : TakeScreenshotCallback {
             override fun onSuccess(result: ScreenshotResult) {
-                val hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
-                val shot = hw?.copy(Bitmap.Config.ARGB_8888, false)
-                hw?.recycle()
-                result.hardwareBuffer.close()
-                if (shot == null) { scanning = false; return }
+                // Runs on the screenshot thread: a failure here (e.g. low memory) would kill the app.
+                val shot = try {
+                    val hw = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                    hw?.copy(Bitmap.Config.ARGB_8888, false).also { hw?.recycle() }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "screenshot copy failed", t); null
+                } finally {
+                    runCatching { result.hardwareBuffer.close() }
+                }
+                if (shot == null) { main.post { scanning = false }; return }
                 main.post {
                     rememberShot(shot)
                     val veiled = overlay.activeRects
