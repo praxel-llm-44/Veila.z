@@ -58,6 +58,8 @@ async function family(f) {
   const r7 = await j(`${API}/api/device/request`, { method: "POST", headers: as(dev), body: { kind: "site", target: "seven.com" } });
   ok(r7.s === 429, `${T}: 7th other request in an hour refused (${r7.s})`);
   ok((await pushes(`d${f}`)).length === 7, `${T}: dad got every accepted request (${(await pushes(`d${f}`)).length})`);
+  const act = (await j(`${API}/api/me`, { headers: as(dad) })).d.activity || [];
+  ok(act.length > 0 && !act.some((a) => a.kind === "push_sub" || /endpoint|p256dh/.test(a.detail || "")), `${T}: notification settings never show in the activity list`);
   // Mom leaves: she gets nothing anymore; dad still does.
   const mid = (await j(`${API}/api/me`, { headers: as(mom) })).d.family.members.find((m) => m.me).user_id;
   ok((await j(`${API}/api/family/members/${mid}`, { method: "DELETE", headers: as(mom) })).s === 200, `${T}: mom left`);

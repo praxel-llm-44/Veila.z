@@ -2,6 +2,7 @@
 const http = require("http");
 const crypto = require("crypto");
 const db = { families: [], profiles: [], family_members: [], children: [], devices: [], codes: [], activity: [], requests: [], push_subs: [] };
+if (process.env.MOCK_NO_PUSH) delete db.push_subs; // a database without the v0.9 table
 const pushes = []; // notifications "delivered" to test endpoints
 const users = []; const tokens = {};
 let seq = 1;
@@ -103,7 +104,7 @@ http.createServer((req, res) => {
         // cascade
         if (table === "children") { const ids = [...m].map((c) => c.id); db.devices = db.devices.filter((d) => !ids.includes(d.child_id)); db.requests = db.requests.filter((d) => !ids.includes(d.child_id)); db.codes = db.codes.filter((d) => !ids.includes(d.child_id)); }
         if (table === "devices") { const ids = [...m].map((c) => c.id); db.requests = db.requests.filter((d) => !ids.includes(d.device_id)); }
-        if (table === "families") { const ids = [...m].map((c) => c.id); for (const t of ["children", "devices", "codes", "family_members", "requests", "push_subs"]) db[t] = db[t].filter((d) => !ids.includes(d.family_id)); }
+        if (table === "families") { const ids = [...m].map((c) => c.id); for (const t of ["children", "devices", "codes", "family_members", "requests", "push_subs"]) if (db[t]) db[t] = db[t].filter((d) => !ids.includes(d.family_id)); }
         return send(204);
       }
     }

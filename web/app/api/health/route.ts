@@ -17,6 +17,7 @@ export async function GET() {
     service: "veila",
     ai_configured: Boolean(process.env.ANTHROPIC_API_KEY),
     push_configured: Boolean(process.env.VAPID_PRIVATE_KEY && process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY),
-    db: { parent_code: pin, requests, pause: free, push, up_to_date: pin && requests && free && push },
+    // Without the push_subs table, subscriptions are kept in the activity table: works either way.
+    db: { parent_code: pin, requests, pause: free, push_store: push ? "table" : "activity", up_to_date: pin && requests && free },
   });
 }

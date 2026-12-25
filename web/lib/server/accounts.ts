@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { notifyFamily } from "./push";
+import { notifyFamily, removeSub } from "./push";
 import { db, deleteAuthUser, emailOf, eq, HttpError, userFromToken, type AuthUser } from "./supabase";
 import { isLooser, ReportSchema, settingsFor, SettingsSchema, type Preset, type Report, type Settings } from "./settings";
 
@@ -165,7 +165,7 @@ export async function overview(s: Session) {
     db.select<DeviceRow>("devices", `family_id=${eq(fid)}&order=created_at`),
     db.select<{ id: number; child_id: string | null; kind: string; detail: string; created_at: string }>(
       "activity",
-      `family_id=${eq(fid)}&order=created_at.desc&limit=40`,
+      `family_id=${eq(fid)}&kind=neq.push_sub&order=created_at.desc&limit=40`,
     ),
   ]);
   const requests = await db.select<RequestRow>(
@@ -408,7 +408,7 @@ export async function joinFamily(s: Session, raw: string) {
     const members = await db.select<{ user_id: string }>("family_members", `family_id=${eq(old)}`);
     if (kids.length && members.length <= 1) throw new HttpError(409, "יש לך כבר פרופילים בחשבון. מחק אותם לפני שמצטרפים למשפחה אחרת.");
     await db.remove("family_members", `family_id=${eq(old)}&user_id=${eq(s.user.id)}`);
-    await db.remove("push_subs", `user_id=${eq(s.user.id)}`).catch(() => {});
+    await removeSub(old, (x) => x.user_id === s.user.id);
     if (members.length <= 1) await db.remove("families", `id=${eq(old)}`);
   }
   // The name typed at sign-up comes along, so the other parent sees who joined.
@@ -424,7 +424,7 @@ export async function removeMember(familyId: string, actor: string, userId: stri
   if (actor !== userId && me?.role !== "owner") throw new HttpError(403, "רק בעל החשבון יכול להסיר הורה");
   if (members.find((m) => m.user_id === userId)?.role === "owner") throw new HttpError(400, "אי אפשר להסיר את בעל החשבון");
   await db.remove("family_members", `family_id=${eq(familyId)}&user_id=${eq(userId)}`);
-  await db.remove("push_subs", `family_id=${eq(familyId)}&user_id=${eq(userId)}`).catch(() => {});
+  await removeSub(familyId, (x) => x.user_id === userId);
   await db.update("profiles", `user_id=${eq(userId)}`, { family_id: null });
 }
 
@@ -453,7 +453,7 @@ export async function deleteAccount(s: Session) {
       await log(familyId, null, "member", `${s.profile?.name || "הורה"} מחק את החשבון שלו`);
     }
   }
-  await db.remove("push_subs", `user_id=${eq(s.user.id)}`).catch(() => {});
+  if (familyId) await removeSub(familyId, (x) => x.user_id === s.user.id);
   await db.remove("profiles", `user_id=${eq(s.user.id)}`);
   await deleteAuthUser(s.user.id);
 }

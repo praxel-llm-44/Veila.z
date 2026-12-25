@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { requireFamily } from "@/lib/server/accounts";
-import { pushConfigured, VAPID_PUBLIC } from "@/lib/server/push";
-import { db, eq, HttpError } from "@/lib/server/supabase";
+import { addSub, pushConfigured, removeSub, VAPID_PUBLIC } from "@/lib/server/push";
+import { HttpError } from "@/lib/server/supabase";
 import { body, handle, json, preflight } from "@/lib/server/http";
 
 export const OPTIONS = preflight;
@@ -22,12 +22,7 @@ export async function POST(req: Request) {
     const s = await requireFamily(req);
     if (s.profile.account_type !== "parent") throw new HttpError(400, "התראות הן לחשבון הורה");
     const sub = Sub.parse(await body(req));
-    await db.remove("push_subs", `endpoint=${eq(sub.endpoint)}`).catch(() => {});
-    try {
-      await db.insert("push_subs", { endpoint: sub.endpoint, user_id: s.user.id, family_id: s.familyId, p256dh: sub.keys.p256dh, auth: sub.keys.auth });
-    } catch {
-      throw new HttpError(503, "התראות מיידיות עוד לא הופעלו בשרת (צריך לעדכן את מסד הנתונים)");
-    }
+    await addSub(s.familyId, s.user.id, { endpoint: sub.endpoint, p256dh: sub.keys.p256dh, auth: sub.keys.auth });
     return json({ ok: true });
   });
 }
@@ -37,7 +32,7 @@ export async function DELETE(req: Request) {
   return handle(async () => {
     const s = await requireFamily(req);
     const { endpoint } = z.object({ endpoint: z.string().max(1000) }).parse(await body(req));
-    await db.remove("push_subs", `endpoint=${eq(endpoint)}&user_id=${eq(s.user.id)}`).catch(() => {});
+    await removeSub(s.familyId, (x) => x.endpoint === endpoint && x.user_id === s.user.id);
     return json({ ok: true });
   });
 }
