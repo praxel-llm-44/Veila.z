@@ -4,7 +4,7 @@ const { chromium } = require("playwright");
   const ctx = await b.newContext({ viewport: { width: w, height: 700 } });
   await ctx.addCookies([{ name: "veila_lang", value: lang, url: (process.env.API || "http://localhost:3100") }]); const p = await ctx.newPage();
   if (signed) await p.addInitScript(() => localStorage.setItem("veila.session", JSON.stringify({ access_token: "x", refresh_token: "y", expires_at: Date.now() + 1e9, email: "a@b.c" })));
-  await p.goto("http://localhost:3100/download");
+  await p.goto((process.env.API || "http://localhost:3100") + "/download");
   const r = await p.evaluate(() => { const els = [...document.querySelectorAll(".nav .brand img, .nav-links a, .lang-btn, .icon-toggle")].filter(e => e.getBoundingClientRect().width);
     const bx = els.map(e => e.getBoundingClientRect()); const out = [];
     for (let i = 0; i < bx.length; i++) { if (bx[i].left < 0 || bx[i].right > innerWidth) out.push("off " + els[i].textContent.trim());
