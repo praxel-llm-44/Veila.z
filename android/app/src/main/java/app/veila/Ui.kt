@@ -23,20 +23,48 @@ import android.widget.TextView
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Veila's look: deep background with moving light, glass cards, lime accents. Plain Views, no XML. */
+/**
+ * Veila's look, version 2: a calm light background, white rounded cards, one indigo accent.
+ * Plain Views, no XML.
+ *
+ * Drop-in replacement for the old dark Ui.kt: every name the screens already use
+ * (BG, PANEL, LINE, TEXT, MUTED, LIME, INK, RED, AMBER, FIELD, CHIP, AVATARS, BOLD, MEDIUM,
+ * dp, rounded, column, row, card, title, body, label, input, pressable, Kind, button,
+ * compact, pill, avatar, parseColor, space, AuroraView, RingView) keeps the same signature.
+ * LIME is kept as a name so nothing breaks, but it now holds the indigo accent.
+ */
 object Ui {
-    val BG = Color.rgb(5, 7, 10)
-    val PANEL = Color.argb(20, 255, 255, 255)
-    val LINE = Color.argb(26, 255, 255, 255)
-    val TEXT = Color.rgb(242, 245, 243)
-    val MUTED = Color.rgb(152, 162, 157)
-    val LIME = Color.rgb(198, 244, 50)
-    val INK = Color.rgb(11, 15, 5)
-    val RED = Color.rgb(255, 107, 107)
-    val AMBER = Color.rgb(255, 194, 122)
-    val FIELD = Color.argb(90, 0, 0, 0)
-    val CHIP = Color.argb(16, 255, 255, 255)
-    val AVATARS = intArrayOf(0xFFC6F432.toInt(), 0xFF7CC8FF.toInt(), 0xFFFF9F7C.toInt(), 0xFFC79BFF.toInt(), 0xFFFFD36B.toInt(), 0xFF6BE3C0.toInt())
+    // ---- Colour tokens ----
+    val BG = Color.rgb(245, 244, 250)          // #F5F4FA page background
+    val PANEL = Color.WHITE                     // cards
+    val LINE = Color.rgb(230, 228, 239)         // #E6E4EF hairlines and borders
+    val TEXT = Color.rgb(27, 26, 46)            // #1B1A2E main text
+    val MUTED = Color.rgb(94, 92, 115)          // #5E5C73 secondary text (passes 4.5:1 on white and BG)
+    val ACCENT = Color.rgb(91, 75, 219)         // #5B4BDB brand indigo
+    val ACCENT_SOFT = Color.rgb(236, 233, 255)  // #ECE9FF light indigo fill
+    val ACCENT_INK = Color.rgb(46, 37, 128)     // #2E2580 text on ACCENT_SOFT
+    val LIME = ACCENT                           // old name, same role: the accent colour
+    val INK = Color.WHITE                       // text on the accent colour
+    val RED = Color.rgb(180, 35, 24)            // #B42318 delete / danger text
+    val RED_SOFT = Color.rgb(253, 231, 222)     // #FDE7DE
+    val AMBER = Color.rgb(138, 90, 0)           // #8A5A00 warning text (readable on light)
+    val AMBER_SOFT = Color.rgb(255, 240, 199)   // #FFF0C7
+    val GREEN = Color.rgb(31, 107, 85)          // #1F6B55 "allowed" / "protected" text
+    val GREEN_SOFT = Color.rgb(221, 243, 234)   // #DDF3EA
+    val BLUR = Color.rgb(107, 70, 0)            // #6B4600 text on BLUR_SOFT
+    val BLUR_SOFT = Color.rgb(255, 231, 168)    // #FFE7A8 "blur" state
+    val DARK = Color.rgb(27, 26, 46)            // #1B1A2E "block" state, strong buttons
+    val FIELD = Color.rgb(249, 248, 252)        // #F9F8FC input fill
+    val CHIP = Color.rgb(241, 240, 246)         // #F1F0F6 chip / segmented track
+    val AVATARS = intArrayOf(
+        0xFFFFE2D3.toInt(), 0xFFDCEBFF.toInt(), 0xFFECE9FF.toInt(),
+        0xFFDDF3EA.toInt(), 0xFFFFF0C7.toInt(), 0xFFFFE0DC.toInt(),
+    )
+    /** Letter colour for each avatar background above, same order. */
+    val AVATAR_TEXT = intArrayOf(
+        0xFFA6401A.toInt(), 0xFF1D4F91.toInt(), 0xFF4B3BC9.toInt(),
+        0xFF1F6B55.toInt(), 0xFF8A5A00.toInt(), 0xFFB42318.toInt(),
+    )
 
     val BOLD: Typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     val MEDIUM: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -61,16 +89,11 @@ object Ui {
         layoutDirection = View.LAYOUT_DIRECTION_RTL
     }
 
-    /** A glass card: translucent fill, hairline border, soft corners. */
+    /** A soft white card: rounded 22dp corners, no border, a very light shadow. */
     fun Context.card(padding: Int = 18): LinearLayout = column(padding).apply {
-        background = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.argb(22, 255, 255, 255), Color.argb(9, 255, 255, 255)),
-        ).apply {
-            cornerRadius = dp(22).toFloat()
-            setStroke(dp(1), LINE)
-        }
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(7), 0, dp(7)) }
+        background = rounded(this@card, PANEL, 22)
+        elevation = dp(1).toFloat()
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(6), 0, dp(6)) }
     }
 
     fun Context.title(text: String, size: Float = 26f, color: Int = TEXT) = TextView(this).apply {
@@ -101,12 +124,12 @@ object Ui {
         isSingleLine = true
         textSize = 16f
         setTextColor(TEXT)
-        setHintTextColor(Color.rgb(110, 118, 114))
+        setHintTextColor(Color.rgb(134, 131, 153))
         setPadding(dp(16), dp(14), dp(16), dp(14))
         background = rounded(this@input, FIELD, 14, 1, LINE)
-        setOnFocusChangeListener { _, f -> background = rounded(this@input, FIELD, 14, 1, if (f) LIME else LINE) }
+        setOnFocusChangeListener { _, f -> background = rounded(this@input, if (f) PANEL else FIELD, 14, if (f) 2 else 1, if (f) ACCENT else LINE) }
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(4), 0, dp(6)) }
-        // Only the sign-in fields ask for autofill (they opt in with autofill(...)).
+        // Password managers stay out of fields unless a screen says what the field is (autofill below).
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
     }
 
@@ -123,7 +146,7 @@ object Ui {
         }
     }
 
-    /** Buttons shrink a little under the finger, like the web. */
+    /** Buttons shrink a little under the finger. */
     fun View.pressable(): View {
         setOnTouchListener { v, e ->
             when (e.action) {
@@ -148,15 +171,19 @@ object Ui {
         stateListAnimator = null
         minHeight = dp(52)
         setPadding(dp(20), dp(12), dp(20), dp(12))
-        setTextColor(when (kind) { Kind.PRIMARY -> INK; Kind.DANGER -> RED; else -> TEXT })
+        setTextColor(when (kind) {
+            Kind.PRIMARY -> INK
+            Kind.SECONDARY -> ACCENT_INK
+            Kind.GHOST -> TEXT
+            Kind.DANGER -> RED
+        })
         background = when (kind) {
-            Kind.PRIMARY -> rounded(this@button, LIME, 999)
-            Kind.SECONDARY -> rounded(this@button, Color.argb(22, 255, 255, 255), 999, 1, LINE)
-            Kind.GHOST -> rounded(this@button, Color.TRANSPARENT, 999, 1, LINE)
-            Kind.DANGER -> rounded(this@button, Color.TRANSPARENT, 999, 1, Color.argb(100, 255, 107, 107))
+            Kind.PRIMARY -> rounded(this@button, ACCENT, 16)
+            Kind.SECONDARY -> rounded(this@button, ACCENT_SOFT, 16)
+            Kind.GHOST -> rounded(this@button, PANEL, 16, 1, LINE)
+            Kind.DANGER -> rounded(this@button, Color.TRANSPARENT, 16)
         }
-        if (kind == Kind.PRIMARY) elevation = dp(6).toFloat()
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(6), 0, dp(6)) }
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(5), 0, dp(5)) }
         setOnClickListener { onClick() }
         pressable()
     }
@@ -167,53 +194,74 @@ object Ui {
         minHeight = context.dp(48)
         textSize = 15f
         setPadding(context.dp(6), context.dp(8), context.dp(6), context.dp(8))
+        background = (background as? GradientDrawable)?.apply { cornerRadius = context.dp(12).toFloat() } ?: background
         setAutoSizeTextTypeUniformWithConfiguration(11, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
     }
 
-    /** A small rounded label, e.g. "🔒 נעול עד 20:00". */
-    fun Context.pill(text: String, color: Int = LIME) = TextView(this).apply {
+    /** A small rounded label, e.g. "נעול עד 20:00". Text in [color], fill a light tint of it. */
+    fun Context.pill(text: String, color: Int = ACCENT) = TextView(this).apply {
         this.text = text
         textSize = 13f
         typeface = MEDIUM
         setTextColor(color)
         setPadding(dp(12), dp(5), dp(12), dp(5))
-        background = rounded(this@pill, Color.argb(30, Color.red(color), Color.green(color), Color.blue(color)), 999)
+        background = rounded(this@pill, Color.argb(28, Color.red(color), Color.green(color), Color.blue(color)), 999)
         layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, dp(4), 0, dp(4)) }
     }
 
-    /** A round avatar with the first letter of the name. */
-    fun Context.avatar(name: String, color: Int, sizeDp: Int = 46) = TextView(this).apply {
+    /** A round avatar with the first letter of the name. The letter colour follows the background. */
+    /** Children's colours saved with the old look (and still offered by the website), mapped to the soft ones. */
+    private val OLD_AVATARS = mapOf(
+        0xFFC6F432.toInt() to 3, 0xFF7CC8FF.toInt() to 1, 0xFFFF9F7C.toInt() to 0,
+        0xFFC79BFF.toInt() to 2, 0xFFFFD36B.toInt() to 4, 0xFF6BE3C0.toInt() to 3,
+    )
+
+    fun Context.avatar(name: String, colorIn: Int, sizeDp: Int = 46) = TextView(this).apply {
+        val color = OLD_AVATARS[colorIn]?.let { AVATARS[it] } ?: colorIn
         text = name.trim().take(1).ifEmpty { "?" }
         gravity = Gravity.CENTER
         textSize = sizeDp * 0.42f
         typeface = BOLD
-        setTextColor(INK)
+        val i = AVATARS.indexOf(color)
+        setTextColor(if (i >= 0) AVATAR_TEXT[i] else TEXT)
         background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) }
         layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
     }
 
-    fun parseColor(s: String, fallback: Int = LIME) = runCatching { Color.parseColor(s) }.getOrDefault(fallback)
+    fun parseColor(s: String, fallback: Int = ACCENT) = runCatching { Color.parseColor(s) }.getOrDefault(fallback)
 
     fun Activity.space(h: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(h)) }
+
+    /**
+     * Dark status-bar and navigation-bar icons, so they show on the light background.
+     * Call once in onCreate after setContentView. Old dark-theme code that forced light icons must be removed.
+     */
+    fun Activity.lightSystemBars() {
+        // The bars stay transparent (as MainActivity sets them); only the icons turn dark.
+        val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.insetsController?.setSystemBarsAppearance(light, light)
+    }
 }
 
-/** Slowly drifting coloured light behind every screen. Pauses when not visible. */
+/**
+ * The background behind every screen: the light page colour with two very soft colour glows
+ * that drift slowly. Same name as before, so existing screens keep using it.
+ */
 class AuroraView(ctx: Context) : View(ctx) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var t = 0f
     private val blobs = listOf(
-        Triple(0xFF7FBF12.toInt(), 0.85f to 0.05f, 0.55f),
-        Triple(0xFF0E7C7B.toInt(), 0.10f to 0.85f, 0.6f),
-        Triple(0xFF4B3BB0.toInt(), 0.55f to 0.50f, 0.45f),
+        Triple(0xFF5B4BDB.toInt(), 0.85f to 0.02f, 0.55f),
+        Triple(0xFFFFB38A.toInt(), 0.10f to 0.90f, 0.60f),
     )
     private val anim = ValueAnimator.ofFloat(0f, (Math.PI * 2).toFloat()).apply {
-        duration = 40_000
+        duration = 60_000
         repeatCount = ValueAnimator.INFINITE
         interpolator = LinearInterpolator()
-        // The motion is slow: 15 frames a second is plenty and saves battery.
         addUpdateListener {
             val now = android.os.SystemClock.uptimeMillis()
-            if (now - lastFrame >= 66) { lastFrame = now; t = it.animatedValue as Float; invalidate() }
+            if (now - lastFrame >= 100) { lastFrame = now; t = it.animatedValue as Float; invalidate() }
         }
     }
     private var lastFrame = 0L
@@ -221,14 +269,18 @@ class AuroraView(ctx: Context) : View(ctx) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        // Made once per size, then only moved: no new objects while animating.
         shaders = blobs.map { (color, _, size) ->
             val r = maxOf(w, h) * size * 0.6f
-            RadialGradient(0f, 0f, r.coerceAtLeast(1f), intArrayOf(Color.argb(70, Color.red(color), Color.green(color), Color.blue(color)), Color.TRANSPARENT), null, Shader.TileMode.CLAMP) to r
+            RadialGradient(0f, 0f, r.coerceAtLeast(1f), intArrayOf(Color.argb(28, Color.red(color), Color.green(color), Color.blue(color)), Color.TRANSPARENT), null, Shader.TileMode.CLAMP) to r
         }
     }
 
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); anim.start() }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // Respect "remove animations" in the phone's accessibility settings.
+        val scale = android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        if (scale > 0f) anim.start()
+    }
     override fun onDetachedFromWindow() { anim.cancel(); super.onDetachedFromWindow() }
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
@@ -241,8 +293,8 @@ class AuroraView(ctx: Context) : View(ctx) {
         blobs.forEachIndexed { i, (_, pos, _) ->
             val (shader, r) = shaders.getOrNull(i) ?: return
             val phase = t + i * 2.1f
-            val cx = w * pos.first + w * 0.12f * cos(phase)
-            val cy = h * pos.second + h * 0.08f * sin(phase * 0.8f)
+            val cx = w * pos.first + w * 0.08f * cos(phase)
+            val cy = h * pos.second + h * 0.05f * sin(phase * 0.8f)
             paint.shader = shader
             c.save(); c.translate(cx, cy)
             c.drawCircle(0f, 0f, r, paint)
@@ -252,8 +304,8 @@ class AuroraView(ctx: Context) : View(ctx) {
 }
 
 /** The screen-time ring: [progress] 0..1 of the daily limit. */
-class RingView(ctx: Context, private val progress: Float, private val color: Int = Ui.LIME) : View(ctx) {
-    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; this.color = Color.argb(24, 255, 255, 255) }
+class RingView(ctx: Context, private val progress: Float, private val color: Int = Ui.ACCENT) : View(ctx) {
+    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; this.color = Color.rgb(228, 226, 238) }
     private val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; this.color = color }
     private var shown = 0f
 

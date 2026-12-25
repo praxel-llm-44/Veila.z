@@ -334,10 +334,10 @@ class VeilOverlay(private val service: AccessibilityService) {
         paint.isFakeBoldText = true
         gravity = Gravity.CENTER
         setPadding(dp(if (big) 28 else 18), dp(if (big) 12 else 6), dp(if (big) 28 else 18), dp(if (big) 12 else 6))
-        setTextColor(Color.rgb(11, 15, 5))
+        setTextColor(Ui.INK)
         background = GradientDrawable().apply {
             cornerRadius = dp(999).toFloat()
-            setColor(LIME)
+            setColor(Ui.ACCENT)
         }
         setOnClickListener { onClick() }
     }
@@ -346,7 +346,6 @@ class VeilOverlay(private val service: AccessibilityService) {
         /** Tint over the blur: barely there at low strength, darker near the top. */
         fun tintAlpha(strength: Int) = 20 + strength * 120 / 100
 
-        val LIME = Color.rgb(181, 242, 61)
         val BG = Color.rgb(7, 9, 10)
     }
 }

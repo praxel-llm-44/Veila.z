@@ -96,6 +96,7 @@ class ButtonFitTest(private val widthDp: Int, private val screenName: String) {
         val px = (widthDp * a.resources.displayMetrics.density).toInt()
         root.measure(View.MeasureSpec.makeMeasureSpec(px, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         root.layout(0, 0, px, root.measuredHeight)
+        if (widthDp == 393) Screens.shot(root, "screen_$screenName", px, root.measuredHeight.coerceIn(1, 9000))
         val list = buttons(root).filter { it.visibility == View.VISIBLE && it.width > 0 && it.layout != null }
         assertTrue("no buttons on $screenName", list.isNotEmpty())
         for (b in list) {

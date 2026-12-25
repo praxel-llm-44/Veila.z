@@ -27,6 +27,7 @@ class TestActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Ui.BG
+        window.navigationBarColor = Ui.BG
         val root = column()
         root.addView(title("בדיקת מערכת"))
 
@@ -100,6 +101,7 @@ class TestActivity : Activity() {
                 insets
             }
         })
+        with(Ui) { lightSystemBars() }
     }
 
     /** A neutral synthetic picture (sky gradient) for timing the model. */

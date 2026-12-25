@@ -37,6 +37,7 @@ import app.veila.Ui.compact
 import app.veila.Ui.column
 import app.veila.Ui.dp
 import app.veila.Ui.input
+import app.veila.Ui.lightSystemBars
 import app.veila.Ui.label
 import app.veila.Ui.pill
 import app.veila.Ui.pressable
@@ -84,6 +85,8 @@ class MainActivity : Activity() {
     private var askedNotifications = false
     /** Runs when leaving a screen (the settings screen saves what is left). */
     private var leaveHook: (() -> Unit)? = null
+    /** Border of the yellow "warning" cards. */
+    private val WARN_LINE = Color.rgb(240, 214, 150)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -91,6 +94,7 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.TRANSPARENT
         frame = FrameLayout(this).apply { addView(AuroraView(this@MainActivity), FrameLayout.LayoutParams(-1, -1)) }
         setContentView(frame)
+        lightSystemBars()
         readIntent(intent)
         route()
     }
@@ -473,7 +477,7 @@ class MainActivity : Activity() {
     }
 
     private fun select(c: View, on: Boolean) {
-        c.background = Ui.rounded(this, if (on) Color.argb(30, 198, 244, 50) else Ui.PANEL, 22, if (on) 2 else 1, if (on) Ui.LIME else Ui.LINE)
+        c.background = Ui.rounded(this, if (on) Ui.ACCENT_SOFT else Ui.PANEL, 22, if (on) 2 else 1, if (on) Ui.LIME else Ui.LINE)
     }
 
     // ================================================================ child device: connect
@@ -883,7 +887,7 @@ class MainActivity : Activity() {
                     addView(title("שלום${if (name.isNotEmpty()) ", $name" else ""} 👋", 28f))
                     addView(space(6))
                     if (PolicyStore.previewActive(this@MainActivity)) addView(card(16).apply {
-                        background = Ui.rounded(this@MainActivity, Color.argb(30, 198, 244, 50), 22, 2, Ui.LIME)
+                        background = Ui.rounded(this@MainActivity, Ui.ACCENT_SOFT, 22, 2, Ui.LIME)
                         addView(title("🧪 ניסיון פעיל בטלפון שלך", 16f))
                         addView(body("מסונן כמו ${PolicyStore.previewName(this@MainActivity)} עד ${clock(PolicyStore.previewUntil(this@MainActivity))}" +
                             if (!VeilaAccessibilityService.running) ". ⚠ Veila כבויה בטלפון הזה, לכן לא חוסם." else ".", Ui.TEXT, 13f))
@@ -898,7 +902,7 @@ class MainActivity : Activity() {
                     // Requests reach a parent at once only through notifications: remind until they are on.
                     if (m.has("push_on") && !m.optBoolean("push_on") && (m.optJSONArray("children")?.length() ?: 0) > 0) addView(card(14).apply {
                         tag = "push-banner"
-                        background = Ui.rounded(this@MainActivity, Color.argb(30, 255, 190, 60), 22, 2, Ui.AMBER)
+                        background = Ui.rounded(this@MainActivity, Ui.AMBER_SOFT, 22, 1, WARN_LINE)
                         addView(title("🔔 בקשות יגיעו אליך מיד?", 16f))
                         addView(body("כדי שבקשה של ילד (למשל \"עוד זמן\") תקפוץ אצלך באותה שנייה, מפעילים פעם אחת התראות בדפדפן של הטלפון הזה.", Ui.TEXT, 13f))
                         addView(button("הפעל התראות מיידיות", Kind.PRIMARY) {
@@ -907,7 +911,7 @@ class MainActivity : Activity() {
                         })
                     })
                     if (m.optJSONObject("family")?.optBoolean("has_pin") == false) addView(card(16).apply {
-                        background = Ui.rounded(this@MainActivity, Color.argb(26, 255, 194, 122), 22, 1, Color.argb(90, 255, 194, 122))
+                        background = Ui.rounded(this@MainActivity, Ui.AMBER_SOFT, 22, 1, WARN_LINE)
                         addView(title("🔑 עוד לא הגדרתם קוד הורה", 16f, Ui.AMBER))
                         addView(body("בעזרתו פותחים את הטלפון של הילד כשהוא נחסם.", Ui.TEXT, 13f))
                         addView(button("הגדרת קוד הורה", Kind.SECONDARY) { changePin(false) })
@@ -981,7 +985,7 @@ class MainActivity : Activity() {
         val pending = (0 until all.length()).map { all.getJSONObject(it) }.filter { it.optString("status") == "pending" }
         if (pending.isEmpty()) return null
         return card(16).apply {
-            background = Ui.rounded(this@MainActivity, Color.argb(30, 198, 244, 50), 22, 2, Ui.LIME)
+            background = Ui.rounded(this@MainActivity, Ui.ACCENT_SOFT, 22, 2, Ui.LIME)
             addView(title("🙋 בקשות ממתינות (${pending.size})", 18f))
             pending.forEach { r ->
                 val kind = r.optString("kind")
@@ -1037,7 +1041,7 @@ class MainActivity : Activity() {
     }
 
     private fun tabBar(tabs: List<Pair<String, String>>) = row(Gravity.CENTER).apply {
-        background = Ui.rounded(this@MainActivity, Color.argb(238, 12, 15, 18), 26, 1, Ui.LINE)
+        background = Ui.rounded(this@MainActivity, Ui.PANEL, 26, 1, Ui.LINE)
         elevation = dp(10).toFloat()
         tabs.forEach { (id, text) ->
             val on = tab == id
@@ -1092,10 +1096,10 @@ class MainActivity : Activity() {
 
     private fun addChildCard() = card(18).apply {
         gravity = Gravity.CENTER
-        background = Ui.rounded(this@MainActivity, Color.TRANSPARENT, 22, 1, Color.argb(70, 198, 244, 50))
+        background = Ui.rounded(this@MainActivity, Ui.PANEL, 22, 2, Color.rgb(207, 203, 227))
         addView(TextView(this@MainActivity).apply {
             text = "＋"; textSize = 26f; gravity = Gravity.CENTER; setTextColor(Ui.LIME)
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.argb(36, 198, 244, 50)) }
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Ui.ACCENT_SOFT) }
         }, LinearLayout.LayoutParams(dp(52), dp(52)))
         addView(title("הוסף ילד", 17f).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) })
         addView(body("ומקבלים קוד לחיבור המכשיר שלו", size = 13f).apply { gravity = Gravity.CENTER })
@@ -1107,7 +1111,7 @@ class MainActivity : Activity() {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         setPadding(dp(8), dp(10), dp(8), dp(10))
-        background = Ui.rounded(this@MainActivity, Color.argb(70, 0, 0, 0), 16)
+        background = Ui.rounded(this@MainActivity, Ui.BG, 16)
         addView(title(value, 18f).apply { gravity = Gravity.CENTER; maxLines = 1 })
         addView(body(labelText, size = 12f).apply { gravity = Gravity.CENTER; setPadding(0, 0, 0, 0) })
     }
@@ -1194,7 +1198,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 textDirection = View.TEXT_DIRECTION_LTR
                 setPadding(0, dp(18), 0, dp(18))
-                background = Ui.rounded(this@MainActivity, Color.argb(90, 0, 0, 0), 20, 1, Color.argb(90, 198, 244, 50))
+                background = Ui.rounded(this@MainActivity, Ui.ACCENT_SOFT, 20, 1, Color.rgb(207, 203, 227))
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(14), 0, dp(4)) }
                 setOnClickListener { copy(code); toast("הקוד הועתק") }
             })
@@ -1226,7 +1230,7 @@ class MainActivity : Activity() {
         val devices = c.optJSONArray("devices") ?: JSONArray()
         val reports = (0 until devices.length()).map { devices.getJSONObject(it) }
         val off = reports.filter { it.optJSONObject("report")?.has("service_on") == true && it.optJSONObject("report")?.optBoolean("service_on") == false }
-        val warn = Color.argb(26, 255, 194, 122) to Color.argb(110, 255, 194, 122)
+        val warn = Ui.AMBER_SOFT to WARN_LINE
         return when {
             reports.isEmpty() -> card(16).apply {
                 background = Ui.rounded(this@MainActivity, warn.first, 22, 1, warn.second)
@@ -1444,7 +1448,7 @@ class MainActivity : Activity() {
         val report = d.optJSONObject("report") ?: JSONObject()
         addView(TextView(this@MainActivity).apply {
             text = if (d.optString("platform") == "browser") "💻" else "📱"; textSize = 20f; gravity = Gravity.CENTER
-            background = Ui.rounded(this@MainActivity, Color.argb(70, 0, 0, 0), 14)
+            background = Ui.rounded(this@MainActivity, Ui.CHIP, 14)
         }, LinearLayout.LayoutParams(dp(44), dp(44)))
         addView(LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
@@ -1471,7 +1475,7 @@ class MainActivity : Activity() {
         setPadding(0, dp(5), 0, dp(5))
         addView(body(app, Ui.TEXT, 14f).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, -2, 1.2f))
         val track = LinearLayout(this@MainActivity).apply {
-            background = Ui.rounded(this@MainActivity, Color.argb(24, 255, 255, 255), 99)
+            background = Ui.rounded(this@MainActivity, Color.rgb(236, 235, 243), 99)
             addView(View(this@MainActivity).apply { background = Ui.rounded(this@MainActivity, Ui.LIME, 99) },
                 LinearLayout.LayoutParams(0, -1, min.toFloat()))
             addView(View(this@MainActivity), LinearLayout.LayoutParams(0, -1, (max - min).toFloat().coerceAtLeast(0.001f)))
@@ -1551,7 +1555,7 @@ class MainActivity : Activity() {
             addView(title(if (self) "ההגדרות שלי" else "ההגדרות של $name", 26f))
             addView(body(
                 if (self) "שינוי שמחמיר נכנס מיד. שינוי שמקל על ההגנה ייכנס לתוקף רק אחרי שעה."
-                else "השינויים יגיעו לכל המכשירים של $name תוך כ-3 דקות.",
+                else "השינויים מגיעים לכל המכשירים של $name תוך כשנייה (כשהמסך שלהם דולק).",
                 size = 13f,
             ))
             if (c?.optJSONObject("pending") != null) addView(pill("⏳ מוצגים השינויים שממתינים לכניסה לתוקף", Ui.AMBER))
@@ -1653,8 +1657,8 @@ class MainActivity : Activity() {
         })
         val days = ((parseIso(profile.optString("trial_ends_at")) - System.currentTimeMillis()) / 86_400_000L).coerceAtLeast(0)
         addView(card().apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.argb(46, 198, 244, 50), Color.argb(40, 14, 124, 123))).apply {
-                cornerRadius = dp(22).toFloat(); setStroke(dp(1), Color.argb(70, 198, 244, 50))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Ui.ACCENT_SOFT, Color.rgb(255, 236, 226))).apply {
+                cornerRadius = dp(22).toFloat(); setStroke(dp(1), Color.rgb(221, 216, 250))
             }
             addView(title("✨ ניסיון חינם", 18f))
             addView(body("נשארו $days ימים. כל התכונות פתוחות.", Ui.TEXT, 14f))
@@ -1789,7 +1793,7 @@ class MainActivity : Activity() {
             })
             if (c != null && c.optJSONObject("pending") != null && c.optLong("pending_at") > System.currentTimeMillis()) {
                 addView(card().apply {
-                    background = Ui.rounded(this@MainActivity, Color.argb(26, 255, 194, 122), 22, 1, Color.argb(90, 255, 194, 122))
+                    background = Ui.rounded(this@MainActivity, Ui.AMBER_SOFT, 22, 1, WARN_LINE)
                     addView(title("⏳ שינוי ממתין", 17f, Ui.AMBER))
                     addView(body("הקלה בהגנה תיכנס לתוקף ב-${clock(c.optLong("pending_at"))}. רוצה לוותר עליה?", Ui.TEXT, 14f))
                     addView(button("בטל את השינוי", Kind.SECONDARY) {

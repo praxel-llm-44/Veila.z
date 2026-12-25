@@ -138,9 +138,16 @@ class SettingsEditor(
 
     // ---------------------------------------------------------------- categories
 
+    /** Colours carry the meaning everywhere: dark = block, yellow = blur, green = allow. */
+    private fun verdictTone(x: Action) = when (x) {
+        Action.BLOCK -> Ui.DARK to Color.WHITE
+        Action.BLUR -> Ui.BLUR_SOFT to Ui.BLUR
+        Action.ALLOW -> Ui.GREEN_SOFT to Ui.GREEN
+    }
+
     private fun categoriesCard(p: Policy) = a.card().apply {
         addView(a.title("מה לחסום", 18f))
-        addView(a.body("חסום = מסך חסימה מלא עם כפתור חזרה למסך הבית. טשטש = רק התמונה מטושטשת. 🖼 = מזוהה גם בתמונות ובסרטונים."))
+        addView(a.body("חסום = מסך חסימה מלא עם כפתור חזרה למסך הבית. טשטש = רק התוכן עצמו מטושטש. 🖼 = מזוהה גם בתמונות ובסרטונים."))
         val options = listOf(Action.BLOCK to "חסום", Action.BLUR to "טשטש", Action.ALLOW to "מותר")
         for ((key, labelText) in Policy.CATEGORY_LABELS) {
             val row = LinearLayout(a).apply {
@@ -153,7 +160,7 @@ class SettingsEditor(
                 setTextColor(Ui.TEXT)
                 textSize = 15f
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(segmented(options, p.action(key)) { chosen ->
+            row.addView(segmented(options, p.action(key), tone = ::verdictTone) { chosen ->
                 change({ it.copy(categories = it.categories + (key to chosen)) })
                 refreshPreset()
             })
@@ -417,25 +424,35 @@ class SettingsEditor(
         setTextColor(Ui.TEXT)
         textSize = 15f
         isChecked = on
-        thumbTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Ui.LIME, Color.rgb(160, 168, 164)))
-        trackTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Color.argb(120, 198, 244, 50), Color.argb(60, 255, 255, 255)))
+        thumbTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Color.WHITE, Color.WHITE))
+        trackTintList = android.content.res.ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(Ui.ACCENT, Color.rgb(207, 203, 227)))
         setPadding(0, a.dp(10), 0, a.dp(6))
         setOnCheckedChangeListener { _, v -> onToggle(v) }
     }
 
-    private fun <T> segmented(options: List<Pair<T, String>>, selected: T, stretch: Boolean = false, onSelect: (T) -> Unit): LinearLayout {
+    /**
+     * The grey track with the chosen option on a white pill. [tone] gives an option its own
+     * fill and text colour when chosen (block = dark, blur = yellow, allow = green).
+     */
+    private fun <T> segmented(
+        options: List<Pair<T, String>>, selected: T, stretch: Boolean = false,
+        tone: ((T) -> Pair<Int, Int>)? = null, onSelect: (T) -> Unit,
+    ): LinearLayout {
         val row = LinearLayout(a).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(a.dp(3), a.dp(3), a.dp(3), a.dp(3))
-            background = Ui.rounded(a, Color.argb(70, 0, 0, 0), 999, 1, Ui.LINE)
+            background = Ui.rounded(a, Ui.CHIP, 12)
         }
         var current = selected
         val views = mutableListOf<TextView>()
         fun paint() = views.forEachIndexed { i, v ->
             val on = options[i].first == current
-            v.setTextColor(if (on) Ui.INK else Ui.MUTED)
+            val (fill, ink) = tone?.invoke(options[i].first) ?: (Color.WHITE to Ui.TEXT)
+            v.setTextColor(if (on) ink else Ui.MUTED)
             v.typeface = if (on) Ui.BOLD else Ui.MEDIUM
-            v.background = if (on) Ui.rounded(a, Ui.LIME, 999) else null
+            v.background = if (on) Ui.rounded(a, fill, 10) else null
+            v.elevation = if (on && tone == null) a.dp(1).toFloat() else 0f
+            v.isSelected = on
         }
         options.forEach { (value, text) ->
             val v = TextView(a).apply {
