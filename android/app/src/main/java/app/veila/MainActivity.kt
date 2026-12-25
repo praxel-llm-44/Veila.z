@@ -14,6 +14,8 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
 import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
@@ -25,6 +27,7 @@ import android.widget.TextView
 import android.widget.Toast
 import app.veila.SettingsEditor.Companion.minutesText
 import app.veila.Ui.Kind
+import app.veila.Ui.autofill
 import app.veila.Ui.avatar
 import app.veila.Ui.body
 import app.veila.Ui.button
@@ -107,10 +110,24 @@ class MainActivity : Activity() {
         if (PolicyStore.isManaged(this)) {
             bg({ RemoteSync.sync(this) }, {
                 if (PolicyStore.isChildDevice(this) && (parentOnDevice != null || parentPin != null) && !PolicyStore.parentUnlocked(this)) endParentMode()
-                else if (PolicyStore.isChildDevice(this) && parentOnDevice == null && parentPin == null) refreshCurrent()
+                else if (PolicyStore.isChildDevice(this) && parentOnDevice == null && parentPin == null && !typing()) refreshCurrent()
                 else if (!PolicyStore.isManaged(this)) route()
             }) {}
-        } else if (stack.isNotEmpty()) refreshCurrent()
+        } else if (stack.isNotEmpty() && !typing()) refreshCurrent()
+    }
+
+    /**
+     * Something is being typed on this screen: don't redraw it on return. Samsung Pass pauses the
+     * app for the fingerprint and then fills the fields; redrawing would throw that away.
+     */
+    private fun typing(): Boolean {
+        val root = findViewById<ViewGroup>(android.R.id.content) ?: return false
+        fun walk(v: View): Boolean = when (v) {
+            is EditText -> v.isShown && (v.hasFocus() || !v.text.isNullOrEmpty())
+            is ViewGroup -> (0 until v.childCount).any { walk(v.getChildAt(it)) }
+            else -> false
+        }
+        return walk(root)
     }
 
     override fun onPause() {
@@ -298,17 +315,17 @@ class MainActivity : Activity() {
         addView(title(if (authMode == "signup") "יוצרים חשבון" else "ברוכים השבים", 30f))
         addView(body(if (authMode == "signup") "30 ימי ניסיון חינם. אחר כך תחליטו." else "התחברו עם האימייל והסיסמה שלכם."))
         addView(space(10))
-        val name = input("השם שלך")
+        val name = input("השם שלך").autofill(View.AUTOFILL_HINT_NAME)
         if (authMode == "signup") { addView(label("שם")); addView(name) }
         addView(label("אימייל"))
         val mail = input("name@example.com", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS).apply {
             setText(email); textDirection = View.TEXT_DIRECTION_LTR
-        }
+        }.autofill(View.AUTOFILL_HINT_EMAIL_ADDRESS, View.AUTOFILL_HINT_USERNAME)
         addView(mail)
         addView(label("סיסמה"))
         val pw = input(if (authMode == "signup") "לפחות 8 תווים" else "הסיסמה שלך", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD).apply {
             textDirection = View.TEXT_DIRECTION_LTR
-        }
+        }.autofill(if (authMode == "signup") "newPassword" else View.AUTOFILL_HINT_PASSWORD)
         addView(pw)
         addView(space(8))
         lateinit var submit: TextView
@@ -318,10 +335,10 @@ class MainActivity : Activity() {
             if (authMode == "signup" && password.length < 8) return@button toast("סיסמה של 8 תווים לפחות")
             if (authMode == "signup") {
                 busy(submit, { Account.signUp(this@MainActivity, email, password, name.text.toString().trim()) }) { signedIn ->
-                    if (signedIn) loadMe() else go(::checkEmail)
+                    autofillDone(); if (signedIn) loadMe() else go(::checkEmail)
                 }
             } else {
-                busy(submit, { Account.signIn(this@MainActivity, email, password) }) { loadMe() }
+                busy(submit, { Account.signIn(this@MainActivity, email, password) }) { autofillDone(); loadMe() }
             }
         }
         addView(submit)
@@ -333,6 +350,11 @@ class MainActivity : Activity() {
             if (!m.contains("@")) return@linkText toast("הקלידו קודם את האימייל")
             bg({ Account.sendReset(m) }) { toast("שלחנו קישור לאיפוס הסיסמה ל-$m") }
         })
+    }
+
+    /** Sign-in worked: let the password manager save or update the password now. */
+    private fun autofillDone() {
+        runCatching { getSystemService(android.view.autofill.AutofillManager::class.java)?.commit() }
     }
 
     private fun checkEmail() = screen {
@@ -615,17 +637,24 @@ class MainActivity : Activity() {
         if (what.isNotEmpty()) addView(body("מבקשים: $what"))
         if (askKind.isNotEmpty()) addView(card().apply {
             addView(title("📨 שליחת בקשה להורה", 18f))
-            addView(body("ההורה יקבל את הבקשה באפליקציה ובאתר, ויוכל לאשר מרחוק.", size = 13f))
+            addView(body("ההורה מקבל התראה מיד, ויכול לאשר מרחוק." + if (askKind == "time") " אפשר לבקש עוד זמן פעם בשעה." else "", size = 13f))
             val status = body("", size = 14f)
             addView(status)
             lateinit var send: TextView
             send = button("שלח בקשה", Kind.PRIMARY) {
-                busy(send, { RemoteSync.sendRequest(this@MainActivity, askKind, askTarget) }) { r ->
+                send.isEnabled = false
+                status.text = "שולח…"; status.setTextColor(Ui.TEXT)
+                bg({ RemoteSync.sendRequest(this@MainActivity, askKind, askTarget) }, { r ->
                     sentRequestId = r.optString("id")
                     send.visibility = View.GONE
-                    status.text = "⏳ הבקשה נשלחה. מחכים לתשובה מההורה…"
+                    status.text = "⏳ הבקשה נשלחה להורה. מחכים לתשובה…"
                     status.setTextColor(Ui.TEXT)
                     watchRequest(status)
+                }) { e ->
+                    // e.g. "you can ask for more time once an hour": said right here, not in a passing toast.
+                    send.isEnabled = !(e.message ?: "").contains("פעם בשעה")
+                    status.text = "⚠ " + (e.message ?: "לא נשלח. בדקו את החיבור לאינטרנט.")
+                    status.setTextColor(Ui.AMBER)
                 }
             }
             addView(send)
@@ -688,7 +717,7 @@ class MainActivity : Activity() {
                     else -> watchRequest(status)
                 }
             }) { watchRequest(status) }
-        }, 8_000)
+        }, 4_000)
     }
 
     private fun pinInput(hint: String) = input(hint, InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD).apply {
@@ -704,7 +733,9 @@ class MainActivity : Activity() {
             addView(body("התחברו עם חשבון ההורה שמנהל את המכשיר.", size = 13f))
         }
         val mail = input("אימייל", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS).apply { textDirection = View.TEXT_DIRECTION_LTR }
+            .autofill(View.AUTOFILL_HINT_EMAIL_ADDRESS, View.AUTOFILL_HINT_USERNAME)
         val pw = input("סיסמה", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD).apply { textDirection = View.TEXT_DIRECTION_LTR }
+            .autofill(View.AUTOFILL_HINT_PASSWORD)
         box.addView(mail); box.addView(pw)
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("כניסת הורה")
@@ -875,10 +906,21 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
         }
         runCatching { RequestWatcher.schedule(this) }
-        // Keep it fresh while it is open.
+        // Keep it fresh while it is open: a child's request shows up within seconds. Redraw only when
+        // something changed, so the screen doesn't jump while reading.
+        pollHome(m)
+    }
+
+    private fun pollHome(m: JSONObject) {
         frame.postDelayed({
-            if (visible && stack.size == 1 && me === m) bg({ Account.api(this, "GET", "/api/me") }, { me = it; if (stack.size == 1) refreshCurrent() }) {}
-        }, 30_000)
+            if (!(visible && stack.size == 1 && me === m)) return@postDelayed
+            bg({ Account.api(this, "GET", "/api/me") }, { fresh ->
+                if (!(stack.size == 1 && me === m)) return@bg
+                val changed = fresh.toString() != m.toString()
+                me = fresh
+                if (changed && !typing()) refreshCurrent() else pollHome(fresh)
+            }) { pollHome(m) }
+        }, 6_000)
     }
 
     /** Requests from the children, waiting for an answer. */
@@ -1541,6 +1583,14 @@ class MainActivity : Activity() {
             val on = VeilaAccessibilityService.running
             addView(body(if (on) "● Veila פעילה כאן" else "○ הסינון לא פעיל בטלפון הזה", if (on) Ui.LIME else Ui.MUTED, 14f))
             addView(button("בדיקת מערכת", Kind.GHOST) { startActivity(Intent(this@MainActivity, TestActivity::class.java)) })
+        })
+        if (profile.optString("account_type") == "parent") addView(card().apply {
+            addView(title("🔔 התראות מיידיות", 18f))
+            addView(body("האפליקציה בודקת בקשות חדשות כל כמה דקות כשהיא סגורה. כדי לקבל התראה ברגע שהילד מבקש, מפעילים התראות באתר, בדפדפן של הטלפון הזה (פעם אחת).", size = 13f))
+            addView(button("הפעלת התראות מיידיות", Kind.SECONDARY) {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Account.BASE + "/app?tab=profile"))) }
+                    .onFailure { toast("לא נמצא דפדפן בטלפון") }
+            })
         })
         if (profile.optString("account_type") == "parent") addView(card().apply {
             addView(title("מחיקת החשבון", 18f))

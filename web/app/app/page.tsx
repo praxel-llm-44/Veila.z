@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, AuthError, signOut } from "@/lib/client/auth";
+import { disablePush, enablePush, pushState, type PushState } from "@/lib/client/push";
 import { ago, Editor, minutes, type Report, type Settings } from "@/components/editor";
 
 /* ------------------------------------------------------------------ types */
@@ -48,7 +49,9 @@ export default function AppPage() {
   const router = useRouter();
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState("");
+  // ?tab=profile (the app's "instant notifications" button opens the site there).
   const [tab, setTab] = useState<Tab>("home");
+  useEffect(() => { if (new URLSearchParams(location.search).get("tab") === "profile") setTab("profile"); }, []);
   const [open, setOpen] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [dbOld, setDbOld] = useState(false);
@@ -83,10 +86,14 @@ export default function AppPage() {
     }
   }, [fail]);
 
+  // Fresh every few seconds while the page is in front; nothing while it's hidden; at once on return.
   useEffect(() => {
     load();
-    const t = setInterval(load, 20_000);
-    return () => clearInterval(t);
+    const t = setInterval(() => { if (document.visibilityState === "visible") load(); }, 6_000);
+    const back = () => { if (document.visibilityState === "visible") load(); };
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("focus", back);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", back); window.removeEventListener("focus", back); };
   }, [load]);
 
   const patchChild = async (id: string, body: object) => {
@@ -548,6 +555,8 @@ function Profile({ me, onChange, onError }: { me: Me; onChange: (m: Me) => void;
         <button className="btn ghost" onClick={async () => { await signOut(); router.replace("/login?mode=login"); }}>התנתק</button>
       </div>
 
+      {me.profile?.account_type === "parent" && <NotifyPanel />}
+
       {me.profile?.account_type === "parent" && <PinPanel hasPin={!!me.family?.has_pin} onChange={onChange} onError={onError} />}
 
       {me.profile?.account_type === "parent" && (
@@ -637,6 +646,31 @@ function DeleteAccount({ me }: { me: Me }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Instant notifications on this phone or computer when a child asks for something. */
+function NotifyPanel() {
+  const [st, setSt] = useState<PushState | "busy">("busy");
+  const [err, setErr] = useState("");
+  useEffect(() => { pushState().then(setSt, () => setSt("unsupported")); }, []);
+  const run = (f: () => Promise<PushState>) => { setSt("busy"); setErr(""); f().then(setSt, (e) => { setErr(e instanceof Error ? e.message : "לא הצליח"); setSt("off"); }); };
+  const text: Record<string, string> = {
+    on: "✔ פעיל במכשיר הזה. כשילד מבקש משהו, מגיעה התראה מיד, גם כשהאתר סגור.",
+    off: "כשילד מבקש עוד זמן או גישה, תקבלו התראה מיד בטלפון הזה.",
+    blocked: "ההתראות חסומות בדפדפן. פותחים את הגדרות האתר (🔒 ליד הכתובת) ← התראות ← אפשר.",
+    unsupported: "הדפדפן הזה לא תומך בהתראות. בטלפון: פותחים את האתר בכרום או בסמסונג אינטרנט.",
+    unavailable: "התראות מיידיות עוד לא הופעלו בשרת.",
+    busy: "…",
+  };
+  return (
+    <div className="glass panel" data-testid="notify-panel">
+      <h3>🔔 התראות מיידיות</h3>
+      <p className="muted small" role="status">{text[st]}</p>
+      {err && <p className="err" role="alert">{err}</p>}
+      {st === "off" && <button className="btn btn-primary" onClick={() => run(enablePush)}>הפעל התראות במכשיר הזה</button>}
+      {st === "on" && <button className="btn ghost" onClick={() => run(disablePush)}>כבה במכשיר הזה</button>}
     </div>
   );
 }

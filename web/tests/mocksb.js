@@ -1,7 +1,8 @@
 // Minimal Supabase stand-in: auth (signup/token/user/admin) + PostgREST subset, in memory.
 const http = require("http");
 const crypto = require("crypto");
-const db = { families: [], profiles: [], family_members: [], children: [], devices: [], codes: [], activity: [], requests: [] };
+const db = { families: [], profiles: [], family_members: [], children: [], devices: [], codes: [], activity: [], requests: [], push_subs: [] };
+const pushes = []; // notifications "delivered" to test endpoints
 const users = []; const tokens = {};
 let seq = 1;
 let legacy = false;
@@ -16,8 +17,9 @@ const defaults = {
   codes: () => ({ created_at: new Date().toISOString() }),
   requests: () => ({ id: crypto.randomUUID(), target: "", status: "pending", answer: "", decided_at: null, created_at: new Date().toISOString() }),
   activity: () => ({ id: seq++, detail: "", created_at: new Date().toISOString() }),
+  push_subs: () => ({ created_at: new Date().toISOString() }),
 };
-const pk = { profiles: ["user_id"], family_members: ["family_id", "user_id"], codes: ["code"] };
+const pk = { profiles: ["user_id"], family_members: ["family_id", "user_id"], codes: ["code"], push_subs: ["endpoint"] };
 function filt(rows, q) {
   for (const [k, v] of q) {
     if (["order", "limit", "select"].includes(k)) continue;
@@ -67,6 +69,8 @@ http.createServer((req, res) => {
     }
     if (p.startsWith("/auth/v1/admin/users/")) { const user = users.find((x) => x.id === p.split("/").pop()); return send(200, { email: user?.email }); }
     if (p === "/auth/v1/logout" || p === "/auth/v1/resend" || p === "/auth/v1/recover") return send(204);
+    if (p.startsWith("/__push/")) { if (p.endsWith("/gone")) return send(410, {}); pushes.push({ to: p, at: Date.now(), ...b }); return send(201, {}); }
+    if (p === "/__pushlog") return send(200, pushes.filter((x) => !u.searchParams.get("to") || x.to === u.searchParams.get("to")));
     if (p === "/__mode") { legacy = !!b.legacy; return send(200, { legacy }); }
     if (p.startsWith("/rest/v1/")) {
       if (req.headers.apikey !== "sb_secret_test") return send(401, { message: "no key" });
@@ -99,7 +103,7 @@ http.createServer((req, res) => {
         // cascade
         if (table === "children") { const ids = [...m].map((c) => c.id); db.devices = db.devices.filter((d) => !ids.includes(d.child_id)); db.requests = db.requests.filter((d) => !ids.includes(d.child_id)); db.codes = db.codes.filter((d) => !ids.includes(d.child_id)); }
         if (table === "devices") { const ids = [...m].map((c) => c.id); db.requests = db.requests.filter((d) => !ids.includes(d.device_id)); }
-        if (table === "families") { const ids = [...m].map((c) => c.id); for (const t of ["children", "devices", "codes", "family_members", "requests"]) db[t] = db[t].filter((d) => !ids.includes(d.family_id)); }
+        if (table === "families") { const ids = [...m].map((c) => c.id); for (const t of ["children", "devices", "codes", "family_members", "requests", "push_subs"]) db[t] = db[t].filter((d) => !ids.includes(d.family_id)); }
         return send(204);
       }
     }

@@ -429,3 +429,9 @@ body { min-height: 100vh; overflow-x: hidden; }
 .profile .dev .muted, .profile p[dir=ltr] { overflow-wrap: anywhere; }
 .profile .row.nowrap > .input { min-width: 0; flex: 1 1 0; }
 .dev > .avatar, .dev > .muted { flex-shrink: 0; }
+/* Long names, sites and app names wrap instead of pushing the page sideways. */
+.feed .grow, .req .grow, .dev .grow, .kid b, .usage span { overflow-wrap: anywhere; }
+.feed li > .muted { flex-shrink: 0; }
+/* Seven weekday buttons fit on the narrowest phones (320px). */
+.days { flex-wrap: wrap; max-width: 100%; }
+@media (max-width: 360px) { .days { gap: 4px; } .day { width: 32px; height: 32px; } }

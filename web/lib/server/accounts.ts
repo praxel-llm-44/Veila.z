@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { notifyFamily } from "./push";
 import { db, deleteAuthUser, emailOf, eq, HttpError, userFromToken, type AuthUser } from "./supabase";
 import { isLooser, ReportSchema, settingsFor, SettingsSchema, type Preset, type Report, type Settings } from "./settings";
 
@@ -407,6 +408,7 @@ export async function joinFamily(s: Session, raw: string) {
     const members = await db.select<{ user_id: string }>("family_members", `family_id=${eq(old)}`);
     if (kids.length && members.length <= 1) throw new HttpError(409, "יש לך כבר פרופילים בחשבון. מחק אותם לפני שמצטרפים למשפחה אחרת.");
     await db.remove("family_members", `family_id=${eq(old)}&user_id=${eq(s.user.id)}`);
+    await db.remove("push_subs", `user_id=${eq(s.user.id)}`).catch(() => {});
     if (members.length <= 1) await db.remove("families", `id=${eq(old)}`);
   }
   // The name typed at sign-up comes along, so the other parent sees who joined.
@@ -422,6 +424,7 @@ export async function removeMember(familyId: string, actor: string, userId: stri
   if (actor !== userId && me?.role !== "owner") throw new HttpError(403, "רק בעל החשבון יכול להסיר הורה");
   if (members.find((m) => m.user_id === userId)?.role === "owner") throw new HttpError(400, "אי אפשר להסיר את בעל החשבון");
   await db.remove("family_members", `family_id=${eq(familyId)}&user_id=${eq(userId)}`);
+  await db.remove("push_subs", `family_id=${eq(familyId)}&user_id=${eq(userId)}`).catch(() => {});
   await db.update("profiles", `user_id=${eq(userId)}`, { family_id: null });
 }
 
@@ -438,8 +441,8 @@ export async function deleteAccount(s: Session) {
     const others = members.filter((m) => m.user_id !== s.user.id);
     if (others.length === 0) {
       // Children first: their devices, requests and history go with them (also without database cascades).
-      for (const t of ["requests", "activity", "codes", "devices", "children", "family_members"]) {
-        await db.remove(t, `family_id=${eq(familyId)}`).catch((e) => { if (t !== "requests") throw e; });
+      for (const t of ["push_subs", "requests", "activity", "codes", "devices", "children", "family_members"]) {
+        await db.remove(t, `family_id=${eq(familyId)}`).catch((e) => { if (t !== "requests" && t !== "push_subs") throw e; });
       }
       await db.remove("families", `id=${eq(familyId)}`);
     } else {
@@ -450,6 +453,7 @@ export async function deleteAccount(s: Session) {
       await log(familyId, null, "member", `${s.profile?.name || "הורה"} מחק את החשבון שלו`);
     }
   }
+  await db.remove("push_subs", `user_id=${eq(s.user.id)}`).catch(() => {});
   await db.remove("profiles", `user_id=${eq(s.user.id)}`);
   await deleteAuthUser(s.user.id);
 }
@@ -533,15 +537,32 @@ export async function renameDevice(familyId: string, id: string, name: string) {
 
 const KIND_TEXT = { time: "עוד זמן", site: "גישה לאתר", app: "גישה לאפליקציה", content: "גישה לתוכן חסום" } as const;
 
-/** From the block screen: the child asks the parent to allow something. */
+/** A child may ask for more time once an hour; other requests up to this many an hour. */
+export const TIME_REQUEST_EVERY_MS = 60 * 60_000;
+const OTHER_REQUESTS_PER_HOUR = 6;
+
+/** From the block screen: the child asks the parent to allow something. The parents hear at once. */
 export async function createRequest(d: DeviceRow, kind: RequestRow["kind"], target: string) {
-  const pending = await db.select<RequestRow>("requests", `child_id=${eq(d.child_id)}&status=eq.pending&order=created_at.desc`);
-  const same = pending.find((r) => r.kind === kind && r.target === target);
+  const now = Date.now();
+  const recent = await db.select<RequestRow>("requests", `child_id=${eq(d.child_id)}&created_at=gt.${encodeURIComponent(iso(now - TIME_REQUEST_EVERY_MS))}&order=created_at.desc`);
+  const same = recent.find((r) => r.status === "pending" && r.kind === kind && r.target === target);
   if (same) return publicRequest(same);
-  if (pending.length >= 20) throw new HttpError(429, "יש כבר הרבה בקשות שממתינות להורה");
+  if (kind === "time") {
+    const last = recent.find((r) => r.kind === "time");
+    if (last) {
+      const min = Math.max(1, Math.ceil((ms(last.created_at) + TIME_REQUEST_EVERY_MS - now) / 60_000));
+      throw new HttpError(429, `אפשר לבקש עוד זמן פעם בשעה. אפשר לבקש שוב בעוד ${min} דק׳`);
+    }
+  } else if (recent.filter((r) => r.kind !== "time").length >= OTHER_REQUESTS_PER_HOUR) {
+    throw new HttpError(429, "נשלחו הרבה בקשות בשעה האחרונה. נסו שוב מאוחר יותר.");
+  }
   const [r] = await db.insert<RequestRow>("requests", { family_id: d.family_id, child_id: d.child_id, device_id: d.id, kind, target });
   const child = await db.one<Child>("children", `id=${eq(d.child_id)}`);
-  await log(d.family_id, d.child_id, "request", `${child?.name ?? "הילד"} מבקש ${KIND_TEXT[kind]}${target ? `: ${target}` : ""}`);
+  const who = child?.name ?? "הילד";
+  await Promise.all([
+    log(d.family_id, d.child_id, "request", `${who} מבקש ${KIND_TEXT[kind]}${target ? `: ${target}` : ""}`),
+    notifyFamily(d.family_id, `🙋 ${who} מבקש ${KIND_TEXT[kind]}`, target ? `${target} · לחצו כדי לאשר או לדחות` : "לחצו כדי לאשר או לדחות", `req-${r.id}`),
+  ]);
   return publicRequest(r);
 }
 

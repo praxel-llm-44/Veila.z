@@ -111,6 +111,15 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     private fun handleEvent(event: AccessibilityEvent) {
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                // Fast path: a blocked app is covered on its very first event, before the window
+                // list even catches up (that can take a frame or two).
+                val ep = event.packageName?.toString()
+                if (ep != null && ep != packageName && ep != foregroundPackage && isBlockedApp(ep, policy)) {
+                    foregroundPackage = ep
+                    overlay.clear(); confirmer.clear(); blockEpisode = null
+                    HiddenCounter.count(this, "app:$ep")
+                    fullScreenVeil("app", "${appLabel(ep)} חסומה במכשיר הזה", "app" to appLabel(ep))
+                }
                 // Our own activities tell us whether the system-check screen is open.
                 if (event.packageName == packageName) {
                     val cls = event.className?.toString()
@@ -210,14 +219,23 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         }, 10_000)
     }
 
-    /** Paired with a parent: fetch new settings and send screen time every few minutes. */
+    private var lastSyncAt = 0L
+
+    /**
+     * Paired with a parent: fetch new settings and send screen time. Screen on: every few seconds,
+     * so a parent's lock, extra time or new rule lands almost at once. Screen off: every few
+     * minutes, to save battery (and at once when the screen comes back on).
+     */
     private fun scheduleSync(delayMs: Long) {
         worker.postDelayed({
             if (!running) return@postDelayed
-            if (PolicyStore.isManaged(this)) {
+            val now = SystemClock.uptimeMillis()
+            val due = if (power.isInteractive) SYNC_ACTIVE_MS else SYNC_INTERVAL_MS
+            if (PolicyStore.isManaged(this) && now - lastSyncAt >= due - 500) {
+                lastSyncAt = now
                 runCatching { RemoteSync.sync(this) }.onFailure { Log.w(TAG, "sync failed", it) }
             }
-            scheduleSync(SYNC_INTERVAL_MS)
+            scheduleSync(SYNC_ACTIVE_MS)
         }, delayMs)
     }
 
@@ -803,6 +821,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         private const val TAG = "Veila"
         private const val SCREENSHOT_INTERVAL_MS = 340L // Android allows ~3 screenshots per second
         private const val SYNC_INTERVAL_MS = 3 * 60_000L
+        internal const val SYNC_ACTIVE_MS = 10_000L
         private const val SHOT_SCALE = 4
         private const val CLOSE_RETRY_MS = 700L
         private const val CLOSE_TRIES = 3

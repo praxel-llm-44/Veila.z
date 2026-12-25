@@ -106,6 +106,21 @@ object Ui {
         background = rounded(this@input, FIELD, 14, 1, LINE)
         setOnFocusChangeListener { _, f -> background = rounded(this@input, FIELD, 14, 1, if (f) LIME else LINE) }
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(4), 0, dp(6)) }
+        // Only the sign-in fields ask for autofill (they opt in with autofill(...)).
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+    }
+
+    /**
+     * Tells password managers (Samsung Pass, Google) what a field is, so a saved password fills
+     * in with one tap, and other fields (codes, names of children) are left alone.
+     */
+    fun EditText.autofill(vararg hints: String): EditText = apply {
+        if (hints.isEmpty()) {
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        } else {
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+            setAutofillHints(*hints)
+        }
     }
 
     /** Buttons shrink a little under the finger, like the web. */

@@ -32,6 +32,7 @@ class RequestWatcher : JobService() {
         private const val JOB_ID = 4242
         private const val CHANNEL = "requests"
         private const val KEY_SEEN = "seen_requests"
+        private const val KEY_SEEN_LIST = "seen_requests_list"
 
         fun schedule(ctx: Context) {
             val js = ctx.getSystemService(JobScheduler::class.java)
@@ -51,7 +52,9 @@ class RequestWatcher : JobService() {
         fun notifyNew(ctx: Context, me: JSONObject) {
             val arr = me.optJSONArray("requests") ?: return
             val prefs = PolicyStore.prefs(ctx)
-            val seen = prefs.getStringSet(KEY_SEEN, emptySet())!!.toMutableSet()
+            // In order, so trimming keeps the newest (a set loses the order and could notify twice).
+            val seen = LinkedHashSet(prefs.getString(KEY_SEEN_LIST, null)?.split(',')?.filter { it.isNotEmpty() }
+                ?: runCatching { prefs.getStringSet(KEY_SEEN, emptySet())!!.toList() }.getOrDefault(emptyList()))
             val nm = ctx.getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(NotificationChannel(CHANNEL, "בקשות מהילדים", NotificationManager.IMPORTANCE_HIGH))
             val open = PendingIntent.getActivity(
@@ -76,7 +79,7 @@ class RequestWatcher : JobService() {
                         .build())
                 }
             }
-            prefs.edit().putStringSet(KEY_SEEN, seen.toList().takeLast(200).toSet()).apply()
+            prefs.edit().putString(KEY_SEEN_LIST, seen.toList().takeLast(200).joinToString(",")).apply()
         }
 
         fun describe(r: JSONObject): String {

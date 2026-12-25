@@ -176,7 +176,9 @@ object RemoteSync {
             .put("blocked_count", prefs.getInt(PolicyStore.KEY_BLOCKED_COUNT, 0))
             .put("usage_min", usage)
             .put("platform", "android")
-            .put("apps", org.json.JSONArray(launcherApps(ctx)))
+        // The installed-apps list rarely changes: send it every 10 minutes, not on every quick sync.
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastAppsAt > 10 * 60_000L) { report.put("apps", org.json.JSONArray(launcherApps(ctx))); lastAppsAt = nowMs }
         val res = try {
             post("/api/device/sync", token, report)
         } catch (e: SyncError) {
@@ -211,6 +213,8 @@ object RemoteSync {
     }
 
     /** Installed app names, so the parent can pick them from a list. */
+    @Volatile private var lastAppsAt = 0L
+
     private fun launcherApps(ctx: Context): List<String> {
         val launcher = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER)
         return ctx.packageManager.queryIntentActivities(launcher, 0)
