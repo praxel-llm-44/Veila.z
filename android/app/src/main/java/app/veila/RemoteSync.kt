@@ -68,7 +68,7 @@ object RemoteSync {
      * applies on this device at once and is sent to the server on the next sync. Returns true when
      * the server already has it, false when it was saved here to send later.
      */
-    fun manageOrQueue(ctx: Context, pin: String, minutes: Map<String, Int>, now: Long = System.currentTimeMillis()): Boolean {
+    fun manageOrQueue(ctx: Context, pin: String, minutes: Map<String, Number>, now: Long = PolicyStore.now(ctx)): Boolean {
         val body = JSONObject().apply { minutes.forEach { (k, v) -> put(k, v) } }
         try {
             manage(ctx, pin, body)
@@ -79,17 +79,18 @@ object RemoteSync {
         val prefs = PolicyStore.prefs(ctx)
         val queue = runCatching { JSONObject(prefs.getString(PolicyStore.KEY_PENDING_MANAGE, "{}")!!) }.getOrDefault(JSONObject())
         val edit = prefs.edit()
-        fun until(m: Int) = if (m > 0) now + m * 60_000L else 0L
+        fun ms(m: Number) = Math.round(m.toDouble() * 60) * 1000L
+        fun until(m: Number) = if (m.toDouble() > 0) now + ms(m) else 0L
         minutes["lock_minutes"]?.let { m ->
             edit.putLong(PolicyStore.KEY_LOCK_UNTIL, until(m)); queue.put("lock_until", until(m))
             // The server ends extra time when it locks (and the reverse), so only one is sent.
-            if (m > 0) { edit.putLong(PolicyStore.KEY_PASS_UNTIL, 0); queue.remove("pass_until") }
+            if (m.toDouble() > 0) { edit.putLong(PolicyStore.KEY_PASS_UNTIL, 0); queue.remove("pass_until") }
         }
         minutes["pass_minutes"]?.let { m ->
             val base = maxOf(now, prefs.getLong(PolicyStore.KEY_PASS_UNTIL, 0))
-            val u = if (m > 0) base + m * 60_000L else 0L
+            val u = if (m.toDouble() > 0) base + ms(m) else 0L
             edit.putLong(PolicyStore.KEY_PASS_UNTIL, u); queue.put("pass_until", u)
-            if (m > 0) { edit.putLong(PolicyStore.KEY_LOCK_UNTIL, 0); queue.remove("lock_until") }
+            if (m.toDouble() > 0) { edit.putLong(PolicyStore.KEY_LOCK_UNTIL, 0); queue.remove("lock_until") }
         }
         minutes["free_minutes"]?.let { m -> edit.putLong(PolicyStore.KEY_FREE_UNTIL, until(m)); queue.put("free_until", until(m)) }
         edit.putString(PolicyStore.KEY_PENDING_MANAGE, queue.toString())
@@ -140,6 +141,10 @@ object RemoteSync {
             .remove(PolicyStore.KEY_DEVICE_TOKEN)
             .remove(PolicyStore.KEY_LOCK_UNTIL)
             .remove(PolicyStore.KEY_PASS_UNTIL)
+            .remove(PolicyStore.KEY_LOCK_SERVER)
+            .remove(PolicyStore.KEY_PASS_SERVER)
+            .remove(PolicyStore.KEY_HISTORY)
+            .remove(PolicyStore.KEY_SESSIONS)
             .remove(PolicyStore.KEY_REMOTE_VERSION)
             .remove(PolicyStore.KEY_DEVICE_KIND)
             .remove(PolicyStore.KEY_CHILD_NAME)
@@ -179,17 +184,27 @@ object RemoteSync {
         // The installed-apps list rarely changes: send it every 10 minutes, not on every quick sync.
         val nowMs = System.currentTimeMillis()
         if (nowMs - lastAppsAt > 10 * 60_000L) { report.put("apps", org.json.JSONArray(launcherApps(ctx))); lastAppsAt = nowMs }
+        // Stretches of use for the history (only kept while the parent has it on).
+        val sessions = if (prefs.getBoolean(PolicyStore.KEY_HISTORY, false)) UsageTracker.pendingSessions(ctx) else org.json.JSONArray()
+        if (sessions.length() > 0) report.put("sessions", sessions)
+        val sentAt = System.currentTimeMillis()
         val res = try {
             post("/api/device/sync", token, report)
         } catch (e: SyncError) {
             if (e.message == "unpaired") unpairLocally(ctx)
             throw e
         }
-        val edit = prefs.edit().putLong(PolicyStore.KEY_LAST_SYNC, System.currentTimeMillis())
+        val gotAt = System.currentTimeMillis()
+        if (sessions.length() > 0) UsageTracker.dropSessions(ctx, sessions.length())
+        val edit = prefs.edit().putLong(PolicyStore.KEY_LAST_SYNC, gotAt)
         res.optString("name").takeIf { it.isNotEmpty() }?.let { edit.putString(PolicyStore.KEY_DEVICE_NAME, it) }
-        edit.putLong(PolicyStore.KEY_LOCK_UNTIL, res.optLong("lock_until", 0))
-        edit.putLong(PolicyStore.KEY_PASS_UNTIL, res.optLong("pass_until", 0))
+        val offset = Timing.offset(res.optLong("server_now", 0), sentAt, gotAt, prefs.getLong(PolicyStore.KEY_CLOCK_OFFSET, 0))
+        edit.putLong(PolicyStore.KEY_CLOCK_OFFSET, offset)
+        val serverNow = gotAt + offset
+        applyTimes(prefs, edit, res.optLong("lock_until", 0), res.optLong("lock_from", 0),
+            res.optLong("pass_until", 0), res.optLong("pass_from", 0), serverNow)
         edit.putLong(PolicyStore.KEY_FREE_UNTIL, res.optLong("free_until", 0))
+        if (res.has("history")) edit.putBoolean(PolicyStore.KEY_HISTORY, res.optBoolean("history"))
         res.optJSONObject("pin")?.let { pin ->
             edit.putString(PolicyStore.KEY_PIN_HASH, pin.optString("hash")).putString(PolicyStore.KEY_PIN_SALT, pin.optString("salt"))
         }
@@ -206,10 +221,61 @@ object RemoteSync {
                 if (s.has("speed")) edit.putInt(PolicyStore.KEY_SPEED, s.optInt("speed", 1).coerceIn(0, 3))
                 if (s.has("pin")) edit.putString(PolicyStore.KEY_PIN, s.optString("pin"))
                 edit.putString(PolicyStore.KEY_BLOCK_COLOR, s.optString("block_color", "black").takeIf { it in setOf("black", "gray", "white") } ?: "black")
+                edit.putString(PolicyStore.KEY_WORD_STYLE, s.optString("word_style", "hide").takeIf { it == "blur" } ?: "hide")
+                if (s.has("history")) edit.putBoolean(PolicyStore.KEY_HISTORY, s.optBoolean("history"))
                 edit.putInt(PolicyStore.KEY_REMOTE_VERSION, version)
             }
         }
         edit.apply()
+    }
+
+    /**
+     * The lock and the extra time, started from the moment this device heard about them: a
+     * parent's "1 more minute" is a full minute on the child's screen, not a minute minus the
+     * time it took to arrive. The server's own values are kept to see when they change.
+     */
+    private fun applyTimes(
+        prefs: android.content.SharedPreferences, edit: android.content.SharedPreferences.Editor,
+        lockUntil: Long, lockFrom: Long, passUntil: Long, passFrom: Long, serverNow: Long,
+    ) {
+        val lockAdj = Timing.adjusted(lockUntil, lockFrom, serverNow,
+            prefs.getLong(PolicyStore.KEY_LOCK_SERVER, 0), prefs.getLong(PolicyStore.KEY_LOCK_UNTIL, 0))
+        val passAdj = Timing.adjusted(passUntil, passFrom, serverNow,
+            prefs.getLong(PolicyStore.KEY_PASS_SERVER, 0), prefs.getLong(PolicyStore.KEY_PASS_UNTIL, 0))
+        edit.putLong(PolicyStore.KEY_LOCK_SERVER, lockUntil).putLong(PolicyStore.KEY_LOCK_UNTIL, lockAdj)
+        edit.putLong(PolicyStore.KEY_PASS_SERVER, passUntil).putLong(PolicyStore.KEY_PASS_UNTIL, passAdj)
+    }
+
+    /**
+     * About once a second while the screen is on: asks only whether a parent changed something
+     * (a quick call). Returns true when a full sync is needed.
+     */
+    fun pingChanged(ctx: Context): Boolean {
+        val prefs = PolicyStore.prefs(ctx)
+        val token = prefs.getString(PolicyStore.KEY_DEVICE_TOKEN, null) ?: return false
+        if (Account.offlineForTests) return false
+        val res = get("/api/device/ping", token) ?: return false
+        return res.optInt("v", -1) != prefs.getInt(PolicyStore.KEY_REMOTE_VERSION, 0) ||
+            res.optLong("l", 0) != prefs.getLong(PolicyStore.KEY_LOCK_SERVER, 0) ||
+            res.optLong("p", 0) != prefs.getLong(PolicyStore.KEY_PASS_SERVER, 0) ||
+            res.optLong("f", 0) != prefs.getLong(PolicyStore.KEY_FREE_UNTIL, 0)
+    }
+
+    private fun get(path: String, token: String): JSONObject? {
+        val c = URL(BASE + path).openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 4_000
+            c.readTimeout = 4_000
+            c.setRequestProperty("Authorization", "Bearer $token")
+            val code = c.responseCode
+            if (code == 401) throw SyncError("unpaired")
+            if (code !in 200..299) return null
+            return runCatching { JSONObject(c.inputStream.bufferedReader().use { it.readText() }) }.getOrNull()
+        } catch (e: java.io.IOException) {
+            return null
+        } finally {
+            c.disconnect()
+        }
     }
 
     /** Installed app names, so the parent can pick them from a list. */

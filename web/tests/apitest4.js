@@ -118,7 +118,7 @@ const INVALID = [
       ok(r.s === 400, `invalid ${name} via the child's phone refused (${r.s})`);
     }
     // Broken bodies.
-    for (const body of ["{", "null", "[]", "\"x\"", "{\"settings\":5}", "{\"lock_minutes\":-1}", "{\"lock_minutes\":99999999}", "{\"pass_minutes\":1.5}", "{\"name\":\"\"}", "{\"color\":\"red\"}"]) {
+    for (const body of ["{", "null", "[]", "\"x\"", "{\"settings\":5}", "{\"lock_minutes\":-1}", "{\"lock_minutes\":99999999}", "{\"pass_minutes\":0.001}", "{\"name\":\"\"}", "{\"color\":\"red\"}"]) {
       for (let k = 0; k < 5; k++) {
         const r = await j(`${API}/api/children/${c.id}`, { method: "PUT", headers: as(A), body });
         ok(r.s === 400, `bad body ${body} refused (${r.s})`);

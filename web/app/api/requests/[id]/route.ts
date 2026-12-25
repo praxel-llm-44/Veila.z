@@ -6,7 +6,7 @@ export const OPTIONS = preflight;
 
 const Schema = z.object({
   approve: z.boolean(),
-  minutes: z.number().int().min(5).max(24 * 60).optional(),
+  minutes: z.number().min(0.5).max(24 * 60).optional(),
 });
 
 /** A parent approves or declines a child's request. */

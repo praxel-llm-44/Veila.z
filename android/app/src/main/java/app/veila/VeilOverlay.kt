@@ -53,6 +53,81 @@ class VeilOverlay(private val service: AccessibilityService) {
         add(key, rect, veil)
     }
 
+    /**
+     * Text veil in the "blur" style: the words themselves, drawn in the page's colours and
+     * blurred by the strength the parent chose (at 100% nothing of them shows).
+     */
+    fun showBlurredText(key: String, rect: Rect, category: String, bg: Int?, text: String) {
+        if (key in veils) return
+        val root = FrameLayout(service)
+        val img = ImageView(service).apply { scaleType = ImageView.ScaleType.FIT_XY }
+        root.addView(img, FrameLayout.LayoutParams(-1, -1))
+        root.contentDescription = "תוכן מטושטש"
+        val strength = PolicyStore.blurStrength(service).coerceIn(0, 100)
+        fun paint(c: Int) { blurredWords(rect, c, text, strength)?.let(img::setImageBitmap) ?: img.setBackgroundColor(c) }
+        paint(bg ?: fallbackSurface())
+        val veil = Veil(Rect(rect), category, root) { c -> paint(c); root.invalidate() }.apply { colored = bg != null }
+        add(key, rect, veil)
+    }
+
+    private fun blurredWords(rect: Rect, bg: Int, text: String, strength: Int): Bitmap? {
+        val w = rect.width().coerceIn(1, 4000)
+        val h = rect.height().coerceIn(1, 1000)
+        if (w < 2 || h < 2) return null
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        canvas.drawColor(bg or (0xFF shl 24))
+        if (strength < 100) {
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isLight(bg)) Color.rgb(40, 44, 48) else Color.rgb(225, 228, 230)
+                textSize = h * 0.62f
+                textAlign = android.graphics.Paint.Align.CENTER
+            }
+            // Long text: shrink to fit, the blur hides it anyway.
+            val tw = paint.measureText(text)
+            if (tw > w * 0.96f) paint.textSize = paint.textSize * (w * 0.96f / tw)
+            canvas.drawText(text, w / 2f, h / 2f - (paint.descent() + paint.ascent()) / 2, paint)
+        }
+        // Blur on a small copy (fast and smooth), drawn back up with filtering.
+        val (factor, radius) = Blur.params(strength)
+        val sw = maxOf(4, w / factor)
+        val sh = maxOf(4, h / factor)
+        val small = Bitmap.createScaledBitmap(bmp, sw, sh, true)
+        if (small !== bmp) bmp.recycle()
+        val px = IntArray(sw * sh)
+        small.getPixels(px, 0, sw, 0, 0, sw, sh)
+        Blur.box(px, sw, sh, radius, 3)
+        val out = if (small.isMutable) small else small.copy(Bitmap.Config.ARGB_8888, true).also { small.recycle() }
+        out.setPixels(px, 0, sw, 0, 0, sw, sh)
+        return out
+    }
+
+    /**
+     * Image veil for content set to "block" that was not sure enough to close the whole screen:
+     * solid, in the block screen's colour, nothing of the picture shows through.
+     */
+    fun showSolid(key: String, rect: Rect, category: String, message: String) {
+        if (key in veils) return
+        val (bg, fg) = blockColors()
+        val root = FrameLayout(service)
+        root.background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(bg) }
+        root.contentDescription = message
+        val big = rect.width() >= dp(140) && rect.height() >= dp(90)
+        root.addView(TextView(service).apply {
+            text = if (big) "🛡 חסום" else "🛡"
+            textSize = if (big) 12f else 10f
+            setTextColor(fg)
+            includeFontPadding = false
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        add(key, rect, Veil(Rect(rect), category, root))
+    }
+
+    private fun blockColors(): Pair<Int, Int> = when (PolicyStore.blockColor(service)) {
+        "white" -> Color.rgb(246, 247, 245) to Color.rgb(20, 24, 27)
+        "gray" -> Color.rgb(58, 61, 64) to Color.rgb(242, 245, 243)
+        else -> Color.rgb(5, 6, 7) to Color.rgb(242, 245, 243)
+    }
+
     /** Whole-screen block: blocked content, app or site, time limit, bedtime, parent lock. */
     fun showFull(key: String, rect: Rect, category: String, message: String, request: Pair<String, String>?, onHome: () -> Unit) {
         if (key in veils) return

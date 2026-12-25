@@ -20,7 +20,12 @@ object ScreenRules {
         val empty: Boolean get() = right <= left || bottom <= top
     }
 
-    data class TextHit(val node: Node, val category: String)
+    /**
+     * Text to hide: the node, the category, and where in its text the words are ([spans]),
+     * so only the words are covered. [wholeOk]: the whole node may be covered if the words'
+     * places on the screen are not known.
+     */
+    data class TextHit(val node: Node, val category: String, val spans: List<Pair<Int, Int>> = emptyList(), val wholeOk: Boolean = true)
 
     data class Result(
         /** A blocked site in the address bar. */
@@ -32,6 +37,8 @@ object ScreenRules {
         /** A search box or address bar was seen with a search that is fine. */
         val sawSearch: Boolean = false,
         val textHits: List<TextHit> = emptyList(),
+        /** Text fields that still hold a blocked word (typed earlier, pasted, filled in): erased. */
+        val fieldsToClean: List<Node> = emptyList(),
     )
 
     /** A text match never veils more than this share of the screen. */
@@ -43,6 +50,7 @@ object ScreenRules {
         var search: Pair<String, String>? = null
         var sawSearch = false
         val hits = ArrayList<TextHit>()
+        val fields = ArrayList<Node>()
         for (n in nodes) {
             val text = n.text
             if (text.isNullOrBlank()) continue
@@ -57,15 +65,23 @@ object ScreenRules {
                 }
                 continue
             }
-            // Never hide what the user is typing: inputs and search boxes.
-            if (n.editable) continue
             val cat = Keywords.match(text, p) ?: continue
-            val fair = !n.empty && n.area <= screenArea * MAX_TEXT_VEIL_SHARE
-            if (!fair) continue
+            // A text field is not covered (the child must see what they type): a word the parent
+            // blocked is erased from it instead, even one typed long ago.
+            if (n.editable) {
+                if (cat in Keywords.ALWAYS) fields += n
+                continue
+            }
+            if (n.empty) continue
+            val fair = n.area <= screenArea * MAX_TEXT_VEIL_SHARE
+            // Words the parent blocked are hidden wherever they are, even in a long text: only
+            // the word is covered, so the size of the text does not matter.
+            val always = cat in Keywords.ALWAYS
+            if (!fair && !always) continue
             // Built-in words only count inside ads, unless the parent asked for everywhere.
-            val applies = cat in Keywords.ALWAYS || p.textEverywhere || n.nearAd()
-            if (applies) hits += TextHit(n, cat)
+            val applies = always || p.textEverywhere || n.nearAd()
+            if (applies) hits += TextHit(n, cat, Keywords.spans(text, p, cat), wholeOk = fair)
         }
-        return Result(blockedDomain, sawAddress, search, sawSearch, hits)
+        return Result(blockedDomain, sawAddress, search, sawSearch, hits, fields)
     }
 }

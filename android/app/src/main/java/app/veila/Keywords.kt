@@ -187,6 +187,45 @@ object Keywords {
         return j < 0 || !text[j].isLetterOrDigit()
     }
 
+    /**
+     * Where [category] matched in [text]: (start, end) of each word, with its Hebrew prefix
+     * letters and the rest of the word, so only the word itself is covered on the screen.
+     */
+    fun spans(text: String, policy: Policy, category: String): List<Pair<Int, Int>> {
+        val t = text.lowercase()
+        val words: List<String> = when (category) {
+            "test" -> listOf(TEST_TRIGGER)
+            "keyword" -> policy.blockedKeywords.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            else -> BY_CATEGORY[category] ?: return emptyList()
+        }
+        val whole = category != "keyword" && category != "test"
+        val out = mutableListOf<Pair<Int, Int>>()
+        for (w in words) {
+            var i = t.indexOf(w)
+            while (i >= 0) {
+                val endW = i + w.length
+                val after = if (endW >= t.length) ' ' else t[endW]
+                if (okBefore(t, i, w) && (!whole || !after.isLetterOrDigit())) {
+                    var start = i
+                    var prefixes = 0
+                    while (start > 0 && t[start - 1] in HEB_PREFIXES && t[i] in 'א'..'ת' && prefixes < 3) { start--; prefixes++ }
+                    var end = endW
+                    while (end < t.length && (t[end].isLetterOrDigit() || t[end] in WORD_JOINERS)) end++
+                    out += start to end
+                }
+                i = t.indexOf(w, i + 1)
+            }
+        }
+        // Overlapping matches become one span.
+        val merged = mutableListOf<Pair<Int, Int>>()
+        for (sp in out.sortedBy { it.first }) {
+            val last = merged.lastOrNull()
+            if (last != null && sp.first <= last.second) merged[merged.size - 1] = last.first to maxOf(last.second, sp.second)
+            else merged += sp
+        }
+        return merged
+    }
+
     private fun containsWord(text: String, word: String): Boolean {
         var i = text.indexOf(word)
         while (i >= 0) {

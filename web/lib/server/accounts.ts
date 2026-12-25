@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { notifyFamily, removeSub } from "./push";
+import { listSubs, notifyFamily, removeSub } from "./push";
 import { db, deleteAuthUser, emailOf, eq, HttpError, userFromToken, type AuthUser } from "./supabase";
 import { isLooser, ReportSchema, settingsFor, SettingsSchema, type Preset, type Report, type Settings } from "./settings";
 
@@ -165,7 +165,7 @@ export async function overview(s: Session) {
     db.select<DeviceRow>("devices", `family_id=${eq(fid)}&order=created_at`),
     db.select<{ id: number; child_id: string | null; kind: string; detail: string; created_at: string }>(
       "activity",
-      `family_id=${eq(fid)}&kind=neq.push_sub&order=created_at.desc&limit=40`,
+      `family_id=${eq(fid)}&kind=neq.push_sub&kind=neq.usage&order=created_at.desc&limit=40`,
     ),
   ]);
   const requests = await db.select<RequestRow>(
@@ -185,10 +185,15 @@ export async function overview(s: Session) {
       me: m.user_id === s.user.id,
     })),
   );
-  const fresh = await Promise.all(children.map(applyDuePending));
+  const [fresh, subs] = await Promise.all([
+    Promise.all(children.map(applyDuePending)),
+    listSubs(fid).catch(() => []),
+  ]);
   return {
     user: { id: s.user.id, email: s.user.email },
     profile: s.profile,
+    /** This parent gets instant notifications somewhere (a browser that allowed them). */
+    push_on: subs.some((x) => x.user_id === s.user.id),
     family: { id: fid, name: family?.name ?? "", members: people, has_pin: !!family?.pin_hash },
     children: fresh.map((c) => publicChild(c, devices.filter((d) => d.child_id === c.id))),
     requests: requests.map((r) => publicRequest(r, children.find((c) => c.id === r.child_id)?.name ?? "")),
@@ -295,6 +300,19 @@ export type ChildPatch = {
   cancel_pending?: boolean;
 };
 
+/** "5 דקות", "4 דקות ו-30 שניות", "45 שניות": minutes may have a fraction. */
+export function durText(min: number): string {
+  const secs = Math.round(min * 60);
+  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), sec = secs % 60;
+  const parts: string[] = [];
+  if (h) parts.push(h === 1 ? "שעה" : h === 2 ? "שעתיים" : `${h} שעות`);
+  if (m) parts.push(m === 1 ? "דקה" : `${m} דקות`);
+  if (sec) parts.push(`${sec} שניות`);
+  if (!parts.length) return "0 שניות";
+  return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} ו-${parts[parts.length - 1]}`;
+}
+const msOf = (min: number) => Math.round(min * 60) * 1000;
+
 export async function updateChild(familyId: string, id: string, patch: ChildPatch, who: string, retry = 0) {
   const c = await applyDuePending(await ownedChild(familyId, id));
   const row: Record<string, unknown> = {};
@@ -303,19 +321,19 @@ export async function updateChild(familyId: string, id: string, patch: ChildPatc
   if (patch.name !== undefined && patch.name !== c.name) row.name = patch.name;
   if (patch.color !== undefined) row.color = patch.color;
   if (patch.lock_minutes !== undefined) {
-    row.lock_until = patch.lock_minutes > 0 ? iso(now + patch.lock_minutes * 60_000) : null;
+    row.lock_until = patch.lock_minutes > 0 ? iso(now + msOf(patch.lock_minutes)) : null;
     if (patch.lock_minutes > 0) row.pass_until = null;
-    if (!retry) await log(familyId, id, "lock", patch.lock_minutes > 0 ? `${who} נעל את המכשיר ל-${patch.lock_minutes} דקות` : `${who} ביטל את הנעילה`);
+    if (!retry) await log(familyId, id, "lock", patch.lock_minutes > 0 ? `${who} נעל את המכשיר למשך ${durText(patch.lock_minutes)}` : `${who} ביטל את הנעילה`);
   }
   if (patch.pass_minutes !== undefined) {
     const base = Math.max(now, ms(c.pass_until));
-    row.pass_until = patch.pass_minutes > 0 ? iso(base + patch.pass_minutes * 60_000) : null;
+    row.pass_until = patch.pass_minutes > 0 ? iso(base + msOf(patch.pass_minutes)) : null;
     if (patch.pass_minutes > 0) row.lock_until = null;
-    if (!retry) await log(familyId, id, "pass", patch.pass_minutes > 0 ? `${who} נתן עוד ${patch.pass_minutes} דקות` : `${who} סיים את הזמן הנוסף`);
+    if (!retry) await log(familyId, id, "pass", patch.pass_minutes > 0 ? `${who} נתן עוד ${durText(patch.pass_minutes)}` : `${who} סיים את הזמן הנוסף`);
   }
   if (patch.free_minutes !== undefined) {
-    row.free_until = patch.free_minutes > 0 ? iso(now + patch.free_minutes * 60_000) : null;
-    if (!retry) await log(familyId, id, "pass", patch.free_minutes > 0 ? `${who} השהה את הסינון ל-${patch.free_minutes} דקות` : `${who} החזיר את הסינון`);
+    row.free_until = patch.free_minutes > 0 ? iso(now + msOf(patch.free_minutes)) : null;
+    if (!retry) await log(familyId, id, "pass", patch.free_minutes > 0 ? `${who} השהה את הסינון למשך ${durText(patch.free_minutes)}` : `${who} החזיר את הסינון`);
   }
   if (patch.cancel_pending) {
     row.pending = null;
@@ -486,22 +504,44 @@ export async function authDevice(req: Request): Promise<DeviceRow | null> {
 
 /** A device reports in and gets back its child's settings (when they changed), lock and extra time. */
 export async function syncDevice(d: DeviceRow, raw: unknown) {
-  const parsed = ReportSchema.safeParse(raw);
-  const report = parsed.success ? parsed.data : {};
+  // The history list is read on its own: a bad one must not lose the rest of the report.
+  const { sessions: rawSessions, ...rest } = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const parsed = ReportSchema.safeParse(rest);
+  const report: Report = parsed.success ? parsed.data : {};
+  const ss = ReportSchema.shape.sessions.safeParse(rawSessions);
+  const sessions = ss.success ? ss.data : undefined;
   let c = await db.one<Child>("children", `id=${eq(d.child_id)}`);
   if (!c) return null;
   c = await applyDuePending(c);
   await db.update("devices", `id=${eq(d.id)}`, { report: { ...d.report, ...report }, last_seen: iso(Date.now()) });
   const now = Date.now();
-  const [fam, reqs] = await Promise.all([
+  // Just ended (within the 30 s a phone may take to hear of it) still counts: a phone that
+  // hears late starts the time from when it heard (see the app's Timing.adjusted).
+  const LATE = 30_000;
+  const lockOn = ms(c.lock_until) > now - LATE, passOn = ms(c.pass_until) > now - LATE;
+  const [fam, reqs, grants] = await Promise.all([
     db.one<Family>("families", `id=${eq(d.family_id)}`),
     db.select<RequestRow>("requests", `device_id=${eq(d.id)}&created_at=gt.${encodeURIComponent(iso(now - 864e5))}&order=created_at.desc&limit=10`)
       .catch(() => [] as RequestRow[]),
+    // When the lock or the extra time was given, so the device can start it from that moment
+    // even if it heard about it a moment later.
+    lockOn || passOn
+      ? db.select<{ kind: string; detail: string; created_at: string }>(
+          "activity",
+          `child_id=${eq(c.id)}&kind=in.(lock,pass)&created_at=gt.${encodeURIComponent(iso(now - 864e5))}&order=created_at.desc&limit=6`,
+        ).catch(() => [])
+      : Promise.resolve([] as { kind: string; detail: string; created_at: string }[]),
+    saveSessions(d, c, sessions),
   ]);
+  const grantAt = (kind: string, text: string) => ms(grants.find((g) => g.kind === kind && g.detail.includes(text))?.created_at ?? null);
   return {
+    server_now: now,
+    lock_from: lockOn ? grantAt("lock", "נעל את המכשיר") : 0,
+    pass_from: passOn ? grantAt("pass", "נתן עוד") : 0,
+    history: c.settings.history === true,
     version: c.version,
-    lock_until: ms(c.lock_until) > now ? ms(c.lock_until) : 0,
-    pass_until: ms(c.pass_until) > now ? ms(c.pass_until) : 0,
+    lock_until: lockOn ? ms(c.lock_until) : 0,
+    pass_until: passOn ? ms(c.pass_until) : 0,
     free_until: ms(c.free_until ?? null) > now ? ms(c.free_until ?? null) : 0,
     // Lets the device check the parent code without a connection.
     pin: fam?.pin_hash ? { hash: fam.pin_hash, salt: fam.pin_salt ?? "" } : null,
@@ -512,6 +552,60 @@ export async function syncDevice(d: DeviceRow, raw: unknown) {
     child_name: c.name,
     kind: c.kind,
   };
+}
+
+/**
+ * Called about once a second while the child's screen is on: only what changes at a parent's
+ * tap (settings version, lock, extra time, filter pause), so the device knows at once to sync.
+ */
+export async function pingDevice(d: DeviceRow) {
+  const c = await db.one<Pick<Child, "version" | "lock_until" | "pass_until" | "free_until">>(
+    "children", `id=${eq(d.child_id)}&select=version,lock_until,pass_until,free_until`,
+  );
+  if (!c) return null;
+  const now = Date.now();
+  const at = (v: string | null | undefined, late = 0) => (ms(v ?? null) > now - late ? ms(v ?? null) : 0);
+  return { v: c.version, l: at(c.lock_until, 30_000), p: at(c.pass_until, 30_000), f: at(c.free_until), n: now };
+}
+
+/** Usage history, kept only while the parent has it switched on: one row per stretch in an app. */
+const HISTORY_DAYS = 30;
+async function saveSessions(d: DeviceRow, c: Child, sessions: Report["sessions"]) {
+  if (!sessions?.length || c.settings.history !== true) return;
+  const rows = sessions.filter((x) => x.e > x.s).slice(0, 300).map((x) => ({
+    family_id: d.family_id, child_id: c.id, kind: "usage",
+    detail: JSON.stringify({ a: x.a, s: x.s, e: x.e, d: d.name }),
+  }));
+  try {
+    if (rows.length) await db.insert("activity", rows);
+    if (Math.random() < 0.02) {
+      await db.remove("activity", `child_id=${eq(c.id)}&kind=eq.usage&created_at=lt.${encodeURIComponent(iso(Date.now() - HISTORY_DAYS * 864e5))}`);
+    }
+  } catch (e) {
+    console.error("history", e);
+  }
+}
+
+export type UsageSession = { app: string; start: number; end: number; device: string };
+
+/** A child's usage history between [from] and [to] (ms), newest first. */
+export async function usageHistory(familyId: string, childId: string, from: number, to: number): Promise<UsageSession[]> {
+  await ownedChild(familyId, childId);
+  // A row is written when the device syncs, a little after the stretch ended.
+  const rows = await db.select<{ detail: string }>(
+    "activity",
+    `child_id=${eq(childId)}&kind=eq.usage&created_at=gte.${encodeURIComponent(iso(from))}&created_at=lt.${encodeURIComponent(iso(to + 3 * 3600_000))}&order=created_at.desc&limit=3000`,
+  );
+  const out: UsageSession[] = [];
+  for (const r of rows) {
+    try {
+      const x = JSON.parse(r.detail);
+      if (typeof x.s === "number" && typeof x.e === "number" && x.e > from && x.s < to) {
+        out.push({ app: String(x.a ?? ""), start: x.s, end: x.e, device: String(x.d ?? "") });
+      }
+    } catch { /* skip */ }
+  }
+  return out.sort((a, b) => b.start - a.start);
 }
 
 /** A parent signs in on the child's device (e.g. from the block screen): may they manage this device? */
@@ -584,13 +678,13 @@ export async function decideRequest(familyId: string, id: string, approve: boole
   let answer = "";
   if (approve) {
     const c = await ownedChild(familyId, r.child_id);
-    const m = Math.max(5, Math.min(minutes || 30, 24 * 60));
+    const m = Math.max(0.5, Math.min(minutes || 30, 24 * 60));
     if (r.kind === "time") {
       await updateChild(familyId, c.id, { pass_minutes: m }, who);
-      answer = `קיבלת עוד ${m} דקות`;
+      answer = `קיבלת עוד ${durText(m)}`;
     } else if (r.kind === "content") {
       await updateChild(familyId, c.id, { free_minutes: m }, who);
-      answer = `הסינון הושהה ל-${m} דקות`;
+      answer = `הסינון הושהה למשך ${durText(m)}`;
     } else for (let tries = 0; ; tries++) {
       const c = await ownedChild(familyId, r.child_id);
       const p = c.settings.policy;

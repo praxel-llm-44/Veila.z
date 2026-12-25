@@ -11,14 +11,33 @@ android {
         applicationId = "app.veila"
         minSdk = 30
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.9.0"
+        versionCode = 16
+        versionName = "0.10.0"
         buildConfigField("String", "API_BASE", "\"https://web-eosin-eta-59.vercel.app\"")
+    }
+
+    // For Google Play: an upload key kept by the family, never in the repository. Given through
+    // environment variables when building the release bundle (./gradlew bundleRelease).
+    val uploadKey = System.getenv("VEILA_UPLOAD_KEYSTORE")
+    signingConfigs {
+        if (uploadKey != null) create("upload") {
+            storeFile = file(uploadKey)
+            storePassword = System.getenv("VEILA_UPLOAD_STORE_PASSWORD")
+            keyAlias = System.getenv("VEILA_UPLOAD_KEY_ALIAS") ?: "upload"
+            keyPassword = System.getenv("VEILA_UPLOAD_KEY_PASSWORD") ?: System.getenv("VEILA_UPLOAD_STORE_PASSWORD")
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            if (uploadKey != null) signingConfig = signingConfigs.getByName("upload")
+        }
     }
 
     buildFeatures { buildConfig = true }
 
     androidResources { noCompress += "tflite" }
+
+    lint { checkReleaseBuilds = false }
 
     testOptions {
         unitTests.isIncludeAndroidResources = true

@@ -1,7 +1,10 @@
 package app.veila
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -47,6 +50,10 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     private val workerThread = HandlerThread("veila-scan").apply { start() }
     private val worker = SafeHandler(workerThread.looper)
     private val screenshotExecutor = Executors.newSingleThreadExecutor()
+    /** Talking to the server: its own thread, so a slow connection never delays a scan. */
+    private val netThread = HandlerThread("veila-net").apply { start() }
+    private val net = SafeHandler(netThread.looper)
+    private val usageClock = UsageClock()
 
     /** Scan cadence chosen by the user: battery saver .. maximum. */
     internal data class Speed(val debounceMs: Long, val periodicMs: Long, val maxImages: Int)
@@ -80,15 +87,33 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         schedulePeriodic()
         lastTick = SystemClock.uptimeMillis()
         tick()
-        scheduleSync(5_000)
+        scheduleSync(1_000)
+        schedulePing()
+        registerReceiver(screenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF)
+        })
+    }
+
+    /** Screen off: the app in front stops counting. Screen on: check everything at once. */
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            main.post {
+                if (!running) return@post
+                if (i?.action == Intent.ACTION_SCREEN_OFF) countApp(null)
+                else {
+                    requestScan(0)
+                    net.post { syncNow() }
+                }
+            }
+        }
     }
 
     override fun onSharedPreferenceChanged(prefs: SharedPreferences?, key: String?) {
         if (key == PolicyStore.KEY_LOCK_UNTIL || key == PolicyStore.KEY_PASS_UNTIL || key == PolicyStore.KEY_PARENT_UNLOCK_UNTIL) {
-            requestScan(0); return
+            main.post(exactScan); return
         }
         if (key != PolicyStore.KEY_POLICY && key != PolicyStore.KEY_BLUR && key != PolicyStore.KEY_SPEED &&
-            key != PolicyStore.KEY_FREE_UNTIL && key != PolicyStore.KEY_BLOCK_COLOR &&
+            key != PolicyStore.KEY_FREE_UNTIL && key != PolicyStore.KEY_BLOCK_COLOR && key != PolicyStore.KEY_WORD_STYLE &&
             key != PolicyStore.KEY_PREVIEW_UNTIL && key != PolicyStore.KEY_PREVIEW_SETTINGS) return
         if (key == PolicyStore.KEY_PREVIEW_UNTIL) {
             // When the trial ends, go back to this phone's own settings.
@@ -153,11 +178,20 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     private fun eraseBlockedTyping(event: AccessibilityEvent) {
         if (PolicyStore.filterPaused(this)) return
         val node = event.source ?: rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return
-        if (!node.isEditable || node.isPassword || node.isShowingHintText) return
         val pkg = node.packageName?.toString()
         if (pkg == packageName && foregroundClass != TestActivity::class.java.name) return
-        val text = node.text?.toString() ?: return
-        val (clean, cursor) = Keywords.stripTyped(text, policy.blockedKeywords) ?: return
+        if (!eraseFrom(node)) return
+        // Some keyboards put back the word they were still composing: look again a moment later.
+        for (delay in longArrayOf(120, 400)) main.postDelayed({ runCatching { if (node.refresh()) eraseFrom(node) } }, delay)
+    }
+
+    /** Removes the parent's blocked words from a text field. Returns true when something was removed. */
+    private fun eraseFrom(node: AccessibilityNodeInfo): Boolean {
+        if (!node.isEditable || node.isPassword || node.isShowingHintText) return false
+        if (node.packageName?.toString() == packageName && foregroundClass != TestActivity::class.java.name) return false
+        val text = node.text?.toString() ?: return false
+        val (clean, cursor) = Keywords.stripTyped(text, policy.blockedKeywords) ?: return false
+        if (clean == text) return false
         node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, clean)
         })
@@ -165,15 +199,64 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor)
             putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor)
         })
-        HiddenCounter.count(this, "typed:$pkg:${text.length}:${clean.length}")
+        HiddenCounter.count(this, "typed:${node.packageName}:${text.length}:${clean.length}")
+        return true
+    }
+
+    /**
+     * Where on the screen the characters of [spans] are, one rectangle per word and line, from
+     * the app itself (Android 8+ text location data). Empty when the app does not say.
+     */
+    private fun wordRects(node: AccessibilityNodeInfo, spans: List<Pair<Int, Int>>): List<Rect> {
+        if (spans.isEmpty()) return emptyList()
+        val textLen = node.text?.length ?: return emptyList()
+        if (AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY !in node.availableExtraData) return emptyList()
+        val out = ArrayList<Rect>()
+        val screen = screenRect()
+        for ((start, end) in spans.take(12)) {
+            if (start < 0 || end > textLen || end <= start) continue
+            val args = Bundle().apply {
+                putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, start)
+                putInt(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, end - start)
+            }
+            if (!node.refreshWithExtraData(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY, args)) continue
+            @Suppress("DEPRECATION")
+            val boxes = node.extras.getParcelableArray(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY) ?: continue
+            // Characters on the same line make one rectangle (a word can wrap onto two lines).
+            val lines = ArrayList<Rect>()
+            for (b in boxes) {
+                val f = b as? android.graphics.RectF ?: continue
+                if (f.width() <= 0 || f.height() <= 0) continue
+                val r = Rect(f.left.toInt(), f.top.toInt(), kotlin.math.ceil(f.right).toInt(), kotlin.math.ceil(f.bottom).toInt())
+                val line = lines.firstOrNull { kotlin.math.abs(it.centerY() - r.centerY()) < r.height() / 2 }
+                if (line != null) line.union(r) else lines += r
+            }
+            for (l in lines) {
+                // A little margin, so no edge of a letter shows.
+                l.inset(-maxOf(2, l.height() / 10), -maxOf(1, l.height() / 14))
+                if (l.intersect(screen)) out += l
+            }
+        }
+        return out
+    }
+
+    /** The words of [hit] under [r], for the blur style (they are drawn and then blurred). */
+    private fun wordText(hit: ScreenRules.TextHit, r: Rect): String {
+        val text = hit.node.text.orEmpty()
+        val sp = hit.spans.firstOrNull() ?: return text.take(60)
+        return text.substring(sp.first.coerceIn(0, text.length), sp.second.coerceIn(0, text.length)).ifEmpty { text.take(60) }
     }
 
     override fun onDestroy() {
         running = false
         PolicyStore.prefs(this).unregisterOnSharedPreferenceChangeListener(this)
         main.removeCallbacksAndMessages(null)
+        net.removeCallbacksAndMessages(null)
+        runCatching { unregisterReceiver(screenReceiver) }
         if (::overlay.isInitialized) overlay.clear()
+        countApp(null)
         UsageTracker.save(this)
+        netThread.quitSafely()
         worker.post { classifier?.close(); objects?.close() }
         workerThread.quitSafely()
         screenshotExecutor.shutdown()
@@ -181,6 +264,50 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     }
 
     // ---------------------------------------------------------------- scheduling
+
+    /** A scan right now, skipping the debounce: a lock or a time limit starts or ends this very moment. */
+    private val exactScan = Runnable {
+        if (!running) return@Runnable
+        if (!scanning) { scan(); return@Runnable }
+        // A picture check is still running: the time rules don't wait for it.
+        val pkg = foregroundPackage ?: return@Runnable
+        if (pkg == packageName) return@Runnable
+        scheduleBoundary(pkg, policy)
+        val gate = timeGate(pkg, policy)
+        if (gate != null) fullScreenVeil(gate.first, gate.second, "time" to if (gate.first == "applimit") appLabel(pkg) else "")
+        else overlay.removeWhere { key, _ -> key in TIME_VEILS }
+        requestScan(speed.debounceMs)
+    }
+
+    /**
+     * Sets a scan for the exact moment the next time rule changes: a lock or extra time ends,
+     * the filter pause ends, bedtime starts or ends (on the minute), the day's or the app's time
+     * runs out. So the phone locks on the second, not a few seconds early or late.
+     */
+    private fun scheduleBoundary(pkg: String?, p: Policy) {
+        main.removeCallbacks(exactScan)
+        val prefs = PolicyStore.prefs(this)
+        val now = PolicyStore.now(this)
+        val waits = mutableListOf<Long>()
+        for (k in listOf(PolicyStore.KEY_LOCK_UNTIL, PolicyStore.KEY_PASS_UNTIL, PolicyStore.KEY_FREE_UNTIL)) {
+            val u = prefs.getLong(k, 0)
+            if (u > now) waits += u - now
+        }
+        if (p.bedtime.enabled) {
+            val wall = System.currentTimeMillis()
+            waits += 60_000 - wall % 60_000
+        }
+        if (pkg != null && usageClock.pkg == pkg && !isEssential(pkg, p)) {
+            if (p.dailyLimitMin > 0) (p.dailyLimitMin * 60_000L - usedSecondsMs()).takeIf { it > 0 }?.let { waits += it }
+            val label = appLabel(pkg)
+            p.appLimits.entries.firstOrNull { Rules.appMatches(it.key, label, pkg) }?.let { (_, min) ->
+                (min * 60_000L - usedSecondsMs(pkg)).takeIf { it > 0 }?.let { waits += it }
+            }
+        }
+        val next = waits.minOrNull() ?: return
+        // A few ms late rather than early: the rule has surely changed by then.
+        main.postDelayed(exactScan, (next + 5).coerceAtMost(6 * 3600_000L))
+    }
 
     private fun requestScan(delayMs: Long) {
         if (scanPending) return
@@ -206,37 +333,76 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     private var lastTick = 0L
     private val power by lazy { getSystemService(PowerManager::class.java) }
 
-    /** Every 10 s: count screen time for the app in front. */
+    /** Every 10 s: add the time of the app in front to today's totals (it is timed to the ms). */
     private fun tick() {
         main.postDelayed({
             if (!running) return@postDelayed
-            val now = SystemClock.uptimeMillis()
-            val secs = ((now - lastTick) / 1000).toInt().coerceIn(0, 20)
-            lastTick = now
-            val pkg = foregroundPackage
-            if (power.isInteractive && pkg != null && pkg !in uncounted) UsageTracker.add(this, pkg, secs)
+            lastTick = SystemClock.uptimeMillis()
+            if (!power.isInteractive) countApp(null)
+            else usageClock.flush(lastTick) { pkg, secs -> UsageTracker.add(this, pkg, secs) }
             tick()
         }, 10_000)
+    }
+
+    /**
+     * The app in front changed (null: nothing to count, or the screen is off): the time of the
+     * last one is added and, with the history on, its stretch is kept for the parents.
+     */
+    private fun countApp(pkg: String?) {
+        val next = pkg?.takeIf { power.isInteractive && it !in uncounted }
+        val ended = usageClock.switchTo(next, SystemClock.uptimeMillis(), PolicyStore.now(this)) { p, secs ->
+            UsageTracker.add(this, p, secs)
+        } ?: return
+        if (PolicyStore.prefs(this).getBoolean(PolicyStore.KEY_HISTORY, false)) {
+            UsageTracker.recordSession(this, appLabel(ended.first), ended.second, ended.third)
+        }
+    }
+
+    /** Seconds used today (all counted apps, or one), including the app in front right now. */
+    private fun usedSecondsMs(pkg: String? = null): Long {
+        val pending = if (pkg == null || usageClock.pkg == pkg) usageClock.pendingMs(SystemClock.uptimeMillis()) else 0
+        val base = if (pkg == null) UsageTracker.total(this, uncounted) else UsageTracker.secondsFor(this, pkg)
+        return base * 1000L + pending
     }
 
     private var lastSyncAt = 0L
 
     /**
-     * Paired with a parent: fetch new settings and send screen time. Screen on: every few seconds,
-     * so a parent's lock, extra time or new rule lands almost at once. Screen off: every few
-     * minutes, to save battery (and at once when the screen comes back on).
+     * Paired with a parent: fetch new settings and send screen time. Screen on: every 10 s (and a
+     * quick check every second, see [schedulePing]). Screen off: every few minutes, to save battery.
      */
     private fun scheduleSync(delayMs: Long) {
-        worker.postDelayed({
+        net.postDelayed({
             if (!running) return@postDelayed
             val now = SystemClock.uptimeMillis()
             val due = if (power.isInteractive) SYNC_ACTIVE_MS else SYNC_INTERVAL_MS
-            if (PolicyStore.isManaged(this) && now - lastSyncAt >= due - 500) {
-                lastSyncAt = now
-                runCatching { RemoteSync.sync(this) }.onFailure { Log.w(TAG, "sync failed", it) }
-            }
+            if (now - lastSyncAt >= due - 500) syncNow()
             scheduleSync(SYNC_ACTIVE_MS)
         }, delayMs)
+    }
+
+    private fun syncNow() {
+        if (!PolicyStore.isManaged(this)) return
+        lastSyncAt = SystemClock.uptimeMillis()
+        runCatching { RemoteSync.sync(this) }.onFailure { Log.w(TAG, "sync failed", it) }
+    }
+
+    /**
+     * While the screen is on, about once a second: did a parent just lock, give time or change a
+     * setting? Then sync at once, so it lands on the child's phone within about a second.
+     */
+    private fun schedulePing() {
+        net.postDelayed({
+            if (!running) return@postDelayed
+            if (power.isInteractive && PolicyStore.isManaged(this)) {
+                val changed = runCatching { RemoteSync.pingChanged(this) }.getOrElse { e ->
+                    if (e is RemoteSync.SyncError && e.message == "unpaired") RemoteSync.unpairLocally(this)
+                    false
+                }
+                if (changed) syncNow()
+            }
+            schedulePing()
+        }, PING_MS)
     }
 
     /** Home screens and system UI: not counted as screen time and never locked. */
@@ -260,10 +426,12 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         if (isEssential(pkg, p)) return null
         // Trying a child's settings on the parent's phone: content, sites and apps only.
         if (PolicyStore.previewActive(this)) return null
-        val now = System.currentTimeMillis()
+        val now = PolicyStore.now(this)
         val lockUntil = PolicyStore.prefs(this).getLong(PolicyStore.KEY_LOCK_UNTIL, 0)
         if (lockUntil > now) {
-            val until = SimpleDateFormat("HH:mm", Locale.US).format(Date(lockUntil))
+            // The child's phone shows its own clock: the end in its time, with seconds when it is close.
+            val local = lockUntil - (now - System.currentTimeMillis())
+            val until = SimpleDateFormat(if (lockUntil - now < 3_600_000) "HH:mm:ss" else "HH:mm", Locale.US).format(Date(local))
             return "lock" to "🔒 ההורה נעל את המכשיר עד $until"
         }
         // Extra time from a parent pauses bedtime and the limits.
@@ -273,12 +441,12 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         if (p.bedtime.activeAt(cal.get(Calendar.DAY_OF_WEEK), minute)) {
             return "bedtime" to "🌙 זמן מנוחה. אפשר להמשיך ב-${Bedtime.fmt(p.bedtime.end)}"
         }
-        if (p.dailyLimitMin > 0 && UsageTracker.total(this, uncounted) >= p.dailyLimitMin * 60) {
+        if (p.dailyLimitMin > 0 && usedSecondsMs() >= p.dailyLimitMin * 60_000L) {
             return "daily" to "⏰ זמן המסך להיום נגמר. נתראה מחר!"
         }
         val label = appLabel(pkg)
         p.appLimits.entries.firstOrNull { Rules.appMatches(it.key, label, pkg) }?.let { (name, min) ->
-            if (UsageTracker.secondsFor(this, pkg) >= min * 60) {
+            if (usedSecondsMs(pkg) >= min * 60_000L) {
                 return "applimit" to "⏰ הזמן היומי ל-$name נגמר ($min דקות). נתראה מחר!"
             }
         }
@@ -340,6 +508,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             confirmer.clear()
             foregroundPackage = pkg
         }
+        if (pkg != null) countApp(pkg)
         if (pkg != null && tainted.isNotEmpty() && pkg in uncounted && recentsOpen()) {
             fullScreenVeil("recents", "🛡 בחלון שנסגר היה תוכן חסום. אפשר לסגור את כל החלונות.", null)
             return
@@ -356,6 +525,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             return
         }
         if (pkg != null) {
+            scheduleBoundary(pkg, p)
             timeGate(pkg, p)?.let { (kind, message) ->
                 fullScreenVeil(kind, message, "time" to if (kind == "applimit") appLabel(pkg) else "")
                 return
@@ -379,6 +549,7 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         val nodes = ArrayList<ScreenRules.Node>(256)
         val imageNodes = mutableListOf<ImageCandidate>()
         val sig = StringBuilder()
+        val infoOf = java.util.IdentityHashMap<ScreenRules.Node, AccessibilityNodeInfo>()
 
         for (w in appWindows) {
             val root = w.root ?: continue
@@ -387,10 +558,12 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
                 if (!text.isNullOrBlank()) {
                     val r = Rect().also(node::getBoundsInScreen)
                     if (sig.length < 600) sig.append(text.take(40)).append('|')
-                    nodes += ScreenRules.Node(
+                    val n = ScreenRules.Node(
                         text, node.viewIdResourceName, node.packageName?.toString(), node.isEditable,
                         r.left, r.top, r.right, r.bottom, nearAd = { nearAdMarker(node) },
                     )
+                    nodes += n
+                    infoOf[n] = node
                 }
                 imageCandidate(node)?.let { imageNodes += it }
             }
@@ -428,7 +601,15 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             overlay.remove("full:content")
             blockEpisode = null
         }
-        val textHits = d.textHits.map { Rect(it.node.left, it.node.top, it.node.right, it.node.bottom) to it.category }
+        // Words in text fields (typed earlier, pasted, filled in by the app) are erased.
+        if (!PolicyStore.filterPaused(this)) for (f in d.fieldsToClean) infoOf[f]?.let { runCatching { eraseFrom(it) } }
+        // Only the words are covered, where the screen says they are; the whole line if it can't tell.
+        val textHits = ArrayList<Pair<Rect, ScreenRules.TextHit>>()
+        for (h in d.textHits) {
+            val rects = infoOf[h.node]?.let { wordRects(it, h.spans) }.orEmpty()
+            if (rects.isNotEmpty()) rects.forEach { textHits += it to h }
+            else if (h.wholeOk) textHits += Rect(h.node.left, h.node.top, h.node.right, h.node.bottom) to h
+        }
         if (pkg != null && blockEpisode == null && textHits.isEmpty()) tainted -= pkg
 
         // A parent paused content filtering (time limits and blocked apps/sites still apply).
@@ -449,10 +630,15 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
             key.startsWith("r:") && live.none { sameRegion(it, rect) }
         }
 
-        for ((i, hit) in textHits.withIndex()) {
-            val (r, cat) = hit
-            HiddenCounter.count(this, "text:$pkg:$cat:${d.textHits[i].node.text.hashCode()}")
-            overlay.showText("r:t:${r.flattenToString()}", r, cat, sampleBackground(r))
+        val wordStyle = PolicyStore.wordStyle(this)
+        for ((r, hit) in textHits) {
+            val cat = hit.category
+            HiddenCounter.count(this, "text:$pkg:$cat:${hit.node.text.hashCode()}")
+            val key = "r:t:${r.flattenToString()}"
+            // "Blur" blurs, "block" hides completely; the parent's own words follow their choice.
+            val blur = if (cat == "keyword") wordStyle == "blur" else cat != "test" && p.action(cat) == Action.BLUR
+            if (blur) overlay.showBlurredText(key, r, cat, sampleBackground(r), wordText(hit, r))
+            else overlay.showText(key, r, cat, sampleBackground(r))
         }
 
         if (IMAGE_CATEGORIES.none(p::hides) || classifier == null) return
@@ -576,7 +762,9 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
                 fullScreenVeil("content", p.blockMessageHe, "content" to (Policy.CATEGORY_LABELS[cat] ?: cat), category = cat, closePage = true, signature = lastSignature)
             } else {
                 for ((r, hit) in decisions) {
-                    overlay.show("r:i:${r.flattenToString()}", r, hit.category, p.blockMessageHe, shot)
+                    // "Block" hides the picture completely; "blur" blurs it by the strength chosen.
+                    if (p.action(hit.category) == Action.BLOCK) overlay.showSolid("r:i:${r.flattenToString()}", r, hit.category, p.blockMessageHe)
+                    else overlay.show("r:i:${r.flattenToString()}", r, hit.category, p.blockMessageHe, shot)
                 }
             }
             scanning = false
@@ -696,12 +884,17 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
      * The block screen. [request] is what the child can ask the parent for (kind, target).
      * "Back to the home screen" closes the block and goes home.
      */
+    private val shownMessage = HashMap<String, String>()
+
     private fun fullScreenVeil(
         kind: String, message: String, request: Pair<String, String>?, category: String = kind,
         closePage: Boolean = false, signature: Int = 0,
     ) {
         val r = screenRect()
         overlay.removeWhere { key, _ -> key.startsWith("r:") || (key.startsWith("full:") && key != "full:$kind") }
+        // A time block whose text changed (the parent made the lock longer): drawn again with the new end.
+        if ("full:$kind" in TIME_VEILS && shownMessage["full:$kind"] != message) overlay.remove("full:$kind")
+        shownMessage["full:$kind"] = message
         val fresh = !overlay.has("full:$kind")
         overlay.showFull("full:$kind", r, category, message, request) {
             if (kind == "recents") closeAllRecents()
@@ -822,6 +1015,10 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         private const val SCREENSHOT_INTERVAL_MS = 340L // Android allows ~3 screenshots per second
         private const val SYNC_INTERVAL_MS = 3 * 60_000L
         internal const val SYNC_ACTIVE_MS = 10_000L
+        /** Block screens of the time rules (lock, bedtime, day's limit, app's limit). */
+        private val TIME_VEILS = setOf("full:lock", "full:bedtime", "full:daily", "full:applimit")
+        /** How often a child's device asks "anything new?" while its screen is on. */
+        internal const val PING_MS = 1_000L
         private const val SHOT_SCALE = 4
         private const val CLOSE_RETRY_MS = 700L
         private const val CLOSE_TRIES = 3

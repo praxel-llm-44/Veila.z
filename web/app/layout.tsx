@@ -33,7 +33,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         </div>
         {children}
         <div className="container">
-          <footer>Veila · מסך נקי, משפחה רגועה</footer>
+          <footer>Veila · מסך נקי, משפחה רגועה · <a href="/privacy">מדיניות פרטיות</a></footer>
         </div>
       </body>
     </html>

@@ -19,6 +19,7 @@ import android.widget.EditText
 import android.view.WindowInsets
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -42,6 +43,10 @@ import app.veila.Ui.pressable
 import app.veila.Ui.row
 import app.veila.Ui.space
 import app.veila.Ui.title
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -585,7 +590,7 @@ class MainActivity : Activity() {
         addView(card(18).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             addView(ring(if (limit > 0) used.toFloat() / limit else 0f, minutesText(used), if (limit > 0) "מתוך ${minutesText(limit)}" else "זמן מסך היום"))
-            val now = System.currentTimeMillis()
+            val now = PolicyStore.now(this@MainActivity)
             val lock = prefs.getLong(PolicyStore.KEY_LOCK_UNTIL, 0)
             val pass = prefs.getLong(PolicyStore.KEY_PASS_UNTIL, 0)
             when {
@@ -784,7 +789,7 @@ class MainActivity : Activity() {
         val childName = prefs.getString(PolicyStore.KEY_CHILD_NAME, "").orEmpty().ifEmpty { "הילד" }
         fun act(body: JSONObject, done: String) {
             val pin = parentPin
-            val minutes = body.keys().asSequence().associateWith { body.getInt(it) }
+            val minutes = body.keys().asSequence().associateWith { body.getDouble(it) }
             bg({
                 if (pin != null) RemoteSync.manageOrQueue(this, pin, minutes).also { online -> if (online) runCatching { RemoteSync.sync(this) } }
                 else { parentCall(body); runCatching { RemoteSync.sync(this) }; true }
@@ -802,7 +807,7 @@ class MainActivity : Activity() {
             addView(body("אתם במכשיר של $childName. כל שינוי כאן חל מיד על המכשיר הזה."))
             addView(button("🚪 יציאה ממצב הורה · החזרת המכשיר ל$childName", Kind.SECONDARY) { endParentMode() })
             if (RemoteSync.hasQueued(this@MainActivity)) addView(body("📴 יש שינויים שנשמרו בלי אינטרנט. הם יישלחו לשרת כשהחיבור יחזור.", Ui.AMBER, 13f))
-            val now = System.currentTimeMillis()
+            val now = PolicyStore.now(this@MainActivity)
             val lock = prefs.getLong(PolicyStore.KEY_LOCK_UNTIL, 0)
             val pass = prefs.getLong(PolicyStore.KEY_PASS_UNTIL, 0)
             val free = prefs.getLong(PolicyStore.KEY_FREE_UNTIL, 0)
@@ -815,6 +820,9 @@ class MainActivity : Activity() {
                             .compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
                     }
                 })
+                addView(button("⏱ זמן אחר…", Kind.SECONDARY) {
+                    customTime("כמה זמן לתת?") { m -> act(JSONObject().put("pass_minutes", m), "ניתנו עוד ${Durations.text(m)}") }
+                })
                 if (pass > now) addView(button("סיים את הזמן הנוסף", Kind.GHOST) { act(JSONObject().put("pass_minutes", 0), "הזמן הנוסף בוטל") })
             })
             addView(card().apply {
@@ -826,6 +834,9 @@ class MainActivity : Activity() {
                         addView(button("$m דק׳", Kind.SECONDARY) { act(JSONObject().put("free_minutes", m), "הסינון הושהה ל-$m דקות") }
                             .compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
                     }
+                    addView(button("אחר…", Kind.GHOST) {
+                        customTime("לכמה זמן להשהות?") { m -> act(JSONObject().put("free_minutes", m), "הסינון הושהה ל-${Durations.text(m)}") }
+                    }.compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
                 })
             })
             addView(card().apply {
@@ -838,6 +849,9 @@ class MainActivity : Activity() {
                         addView(button(t, Kind.SECONDARY) { act(JSONObject().put("lock_minutes", m), "המכשיר ננעל") }
                             .compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
                     }
+                    addView(button("אחר…", Kind.GHOST) {
+                        customTime("לכמה זמן לנעול?", 7 * 24 * 60.0) { m -> act(JSONObject().put("lock_minutes", m), "המכשיר ננעל ל-${Durations.text(m)}") }
+                    }.compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
                 })
             })
             addView(button("⚙ עריכת ההגדרות של $childName", Kind.SECONDARY) { go { editorScreen(childId, childName, onDevice = true) } })
@@ -881,6 +895,17 @@ class MainActivity : Activity() {
                         })
                     })
                     requestsCard(m)?.let { addView(it) }
+                    // Requests reach a parent at once only through notifications: remind until they are on.
+                    if (m.has("push_on") && !m.optBoolean("push_on") && (m.optJSONArray("children")?.length() ?: 0) > 0) addView(card(14).apply {
+                        tag = "push-banner"
+                        background = Ui.rounded(this@MainActivity, Color.argb(30, 255, 190, 60), 22, 2, Ui.AMBER)
+                        addView(title("🔔 בקשות יגיעו אליך מיד?", 16f))
+                        addView(body("כדי שבקשה של ילד (למשל \"עוד זמן\") תקפוץ אצלך באותה שנייה, מפעילים פעם אחת התראות בדפדפן של הטלפון הזה.", Ui.TEXT, 13f))
+                        addView(button("הפעל התראות מיידיות", Kind.PRIMARY) {
+                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Account.BASE + "/app?tab=profile"))) }
+                                .onFailure { toast("לא נמצא דפדפן בטלפון") }
+                        })
+                    })
                     if (m.optJSONObject("family")?.optBoolean("has_pin") == false) addView(card(16).apply {
                         background = Ui.rounded(this@MainActivity, Color.argb(26, 255, 194, 122), 22, 1, Color.argb(90, 255, 194, 122))
                         addView(title("🔑 עוד לא הגדרתם קוד הורה", 16f, Ui.AMBER))
@@ -923,6 +948,33 @@ class MainActivity : Activity() {
         }, 6_000)
     }
 
+    /** Asks for an exact time: minutes (a fraction is fine, 4.5) and seconds. */
+    private fun customTime(title: String, max: Double = Durations.MAX_MIN, onPick: (Double) -> Unit) {
+        val box = column(10).apply { setPadding(dp(22), dp(10), dp(22), 0) }
+        box.addView(body("אפשר גם חלקי דקה, למשל 4.5 = ארבע וחצי דקות.", size = 13f))
+        val mins = input("דקות", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply { tag = "custom-min" }
+        val secs = input("שניות", InputType.TYPE_CLASS_NUMBER).apply { tag = "custom-sec" }
+        val msg = body("", size = 13f).apply { setTextColor(Ui.RED); visibility = View.GONE }
+        box.addView(row().apply {
+            addView(mins, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, 0, dp(6), 0) })
+            addView(secs, LinearLayout.LayoutParams(0, -2, 1f))
+        })
+        box.addView(msg)
+        val dlg = AlertDialog.Builder(this).setTitle(title).setView(box)
+            .setPositiveButton("אישור", null).setNegativeButton("ביטול", null).create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val v = Durations.parse(mins.text.toString(), secs.text.toString(), max)
+                if (v == null) {
+                    msg.text = "כתבו כמה דקות ו/או שניות (עד ${Durations.text(max)})"
+                    msg.visibility = View.VISIBLE
+                } else { dlg.dismiss(); onPick(v) }
+            }
+        }
+        dlg.show()
+        mins.requestFocus()
+    }
+
     /** Requests from the children, waiting for an answer. */
     private fun requestsCard(m: JSONObject): View? {
         val all = m.optJSONArray("requests") ?: return null
@@ -934,16 +986,19 @@ class MainActivity : Activity() {
             pending.forEach { r ->
                 val kind = r.optString("kind")
                 addView(body("${r.optString("child_name").ifEmpty { "הילד" }} ${REQUEST_VERB[kind] ?: "מבקש"}${r.optString("target").let { if (it.isNotEmpty()) ": $it" else "" }} · ${ago(r.optLong("created_at"))}", Ui.TEXT, 14f).apply { setPadding(0, dp(10), 0, dp(4)) })
-                fun answer(approve: Boolean, minutes: Int = 30) = bg({
+                fun answer(approve: Boolean, minutes: Double = 30.0) = bg({
                     Account.api(this@MainActivity, "POST", "/api/requests/${r.optString("id")}", JSONObject().put("approve", approve).put("minutes", minutes))
                     Account.api(this@MainActivity, "GET", "/api/me")
                 }) { me = it; toast(if (approve) "✔ אושר" else "הבקשה נדחתה"); refreshCurrent() }
                 addView(row().apply {
                     val opts = if (kind == "site" || kind == "app") listOf(0) else listOf(15, 30, 60)
                     opts.forEach { min ->
-                        addView(button(if (min == 0) "✔ אשר" else "✔ $min דק׳", Kind.PRIMARY) { answer(true, if (min == 0) 30 else min) }
+                        addView(button(if (min == 0) "✔ אשר" else "✔ $min דק׳", Kind.PRIMARY) { answer(true, if (min == 0) 30.0 else min.toDouble()) }
                             .compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) } })
                     }
+                    if (kind == "time" || kind == "content") addView(button("אחר…", Kind.SECONDARY) {
+                        customTime(if (kind == "time") "כמה זמן לתת?" else "לכמה זמן להשהות?") { answer(true, it) }
+                    }.compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) } })
                     addView(button("✕", Kind.GHOST) { answer(false) }.compact().apply { layoutParams = LinearLayout.LayoutParams(dp(56), -2).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) } })
                 })
             }
@@ -1254,18 +1309,24 @@ class MainActivity : Activity() {
                     pass > now -> "⏱ זמן נוסף עד ${clock(pass)}"
                     else -> "פעולות מהירות"
                 }, 18f))
-                addView(body("משפיע על כל המכשירים של $name תוך כ-3 דקות. שיחות זמינות תמיד.", size = 12f))
+                addView(body("מגיע למכשירים של $name תוך שנייה כשהמסך שלהם דולק. שיחות זמינות תמיד.", size = 12f))
                 addView(row().apply {
-                    listOf(15, 30, 60).forEach { m ->
+                    listOf(5, 15, 30).forEach { m ->
                         addView(button("+$m דק׳", Kind.PRIMARY) { act(JSONObject().put("pass_minutes", m), "ניתנו עוד $m דקות ל$name") }
                             .compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
                     }
+                    addView(button("אחר…", Kind.SECONDARY) {
+                        customTime("כמה זמן לתת ל$name?") { m -> act(JSONObject().put("pass_minutes", m), "ניתנו עוד ${Durations.text(m)} ל$name") }
+                    }.compact().apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
                 })
                 if (lock > now) addView(button("🔓 שחרר נעילה", Kind.SECONDARY) { act(JSONObject().put("lock_minutes", 0), "הנעילה שוחררה") })
                 else addView(button("🔒 נעל עכשיו…", Kind.SECONDARY) {
-                    val opts = listOf(15 to "ל-15 דקות", 30 to "לחצי שעה", 60 to "לשעה", 120 to "לשעתיים", 720 to "עד הבוקר")
+                    val opts = listOf(15 to "ל-15 דקות", 30 to "לחצי שעה", 60 to "לשעה", 120 to "לשעתיים", 720 to "עד הבוקר", -1 to "זמן אחר…")
                     AlertDialog.Builder(this@MainActivity).setTitle("לנעול את המכשירים של $name")
-                        .setItems(opts.map { it.second }.toTypedArray()) { _, i -> act(JSONObject().put("lock_minutes", opts[i].first), "ננעל") }
+                        .setItems(opts.map { it.second }.toTypedArray()) { _, i ->
+                            if (opts[i].first < 0) customTime("לכמה זמן לנעול?", 7 * 24 * 60.0) { m -> act(JSONObject().put("lock_minutes", m), "ננעל ל-${Durations.text(m)}") }
+                            else act(JSONObject().put("lock_minutes", opts[i].first), "ננעל")
+                        }
                         .show()
                 })
                 if (pass > now) addView(button("בטל זמן נוסף", Kind.GHOST) { act(JSONObject().put("pass_minutes", 0), "הזמן הנוסף בוטל") })
@@ -1274,9 +1335,12 @@ class MainActivity : Activity() {
                     addView(pill("⏸ הסינון מושהה עד ${clock(free)}", Ui.AMBER))
                     addView(button("החזר את הסינון עכשיו", Kind.GHOST) { act(JSONObject().put("free_minutes", 0), "הסינון חזר") })
                 } else addView(button("⏸ השהה סינון תוכן…", Kind.GHOST) {
-                    val opts = listOf(10 to "ל-10 דקות", 30 to "לחצי שעה", 60 to "לשעה")
+                    val opts = listOf(10 to "ל-10 דקות", 30 to "לחצי שעה", 60 to "לשעה", -1 to "זמן אחר…")
                     AlertDialog.Builder(this@MainActivity).setTitle("להשהות את הסתרת התוכן אצל $name?")
-                        .setItems(opts.map { it.second }.toTypedArray()) { _, i -> act(JSONObject().put("free_minutes", opts[i].first), "הסינון הושהה") }
+                        .setItems(opts.map { it.second }.toTypedArray()) { _, i ->
+                            if (opts[i].first < 0) customTime("לכמה זמן להשהות?") { m -> act(JSONObject().put("free_minutes", m), "הסינון הושהה ל-${Durations.text(m)}") }
+                            else act(JSONObject().put("free_minutes", opts[i].first), "הסינון הושהה")
+                        }
                         .show()
                 })
             })
@@ -1305,6 +1369,8 @@ class MainActivity : Activity() {
                 val max = top.first().value.coerceAtLeast(1)
                 top.forEach { (app, min) -> addView(usageRow(app, min, max)) }
             })
+            val history = (c.optJSONObject("pending") ?: c.optJSONObject("settings"))?.optBoolean("history") == true
+            if (history) addView(button("📊 היסטוריית שימוש של $name", Kind.SECONDARY) { go { historyScreen(id, name, 0) } })
             addView(button("⚙ ההגדרות של $name", Kind.PRIMARY) { go { editorScreen(id, name) } })
             addView(button("מחק את הפרופיל", Kind.DANGER) {
                 AlertDialog.Builder(this@MainActivity).setTitle("למחוק את $name?")
@@ -1316,6 +1382,58 @@ class MainActivity : Activity() {
                     }
                     .setNegativeButton("ביטול", null).show()
             })
+        }
+    }
+
+    /** Which apps the child used on [daysAgo] (0 = today), from when to when. */
+    private fun historyScreen(id: String, name: String, daysAgo: Int) {
+        val start = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            add(Calendar.DAY_OF_MONTH, -daysAgo)
+        }.timeInMillis
+        val end = Calendar.getInstance().apply { timeInMillis = start; add(Calendar.DAY_OF_MONTH, 1) }.timeInMillis
+        loading()
+        bg({ Account.api(this, "GET", "/api/children/$id/history?from=$start&to=$end").optJSONArray("sessions") ?: JSONArray() }) { list ->
+            val hm = SimpleDateFormat("HH:mm", Locale.US)
+            screen {
+                addView(backRow())
+                addView(title("📊 היסטוריית שימוש", 24f))
+                addView(body(name, size = 14f))
+                addView(HorizontalScrollView(this@MainActivity).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(row().apply {
+                        for (i in 0..6) {
+                            val label = when (i) { 0 -> "היום"; 1 -> "אתמול"; else -> SimpleDateFormat("EEE d", Locale("he")).format(Date(start - (i - daysAgo) * 86_400_000L)) }
+                            addView(button(label, if (i == daysAgo) Kind.PRIMARY else Kind.GHOST) { replace { historyScreen(id, name, i) } }
+                                .compact().apply { layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(3), dp(4), dp(3), dp(4)) } })
+                        }
+                    })
+                })
+                val items = (0 until list.length()).map { list.getJSONObject(it) }
+                if (items.isEmpty()) addView(card().apply {
+                    addView(body("אין שימוש שנשמר ביום הזה. ההיסטוריה נשמרת מהרגע שהפעלתם אותה.", size = 14f))
+                }) else {
+                    val first = items.minOf { it.optLong("start") }
+                    val last = items.maxOf { it.optLong("end") }
+                    val total = items.sumOf { it.optLong("end") - it.optLong("start") }
+                    addView(card().apply {
+                        addView(body("התחיל ב-${hm.format(Date(first))} · סיים ב-${hm.format(Date(last))} · סה״כ ${minutesText((total / 60_000).toInt())}", Ui.TEXT, 14f))
+                    })
+                    addView(card().apply {
+                        items.take(300).forEach { x ->
+                            val secs = ((x.optLong("end") - x.optLong("start")) / 1000).coerceAtLeast(1)
+                            addView(row().apply {
+                                setPadding(0, dp(8), 0, dp(8))
+                                addView(body("${hm.format(Date(x.optLong("start")))}–${hm.format(Date(x.optLong("end")))}", Ui.MUTED, 13f).apply {
+                                    textDirection = View.TEXT_DIRECTION_LTR
+                                }, LinearLayout.LayoutParams(dp(96), -2))
+                                addView(body(x.optString("app"), Ui.TEXT, 14f), LinearLayout.LayoutParams(0, -2, 1f))
+                                addView(body(Durations.text(secs / 60.0), Ui.MUTED, 12f))
+                            })
+                        }
+                    })
+                }
+            }
         }
     }
 
@@ -1377,6 +1495,8 @@ class MainActivity : Activity() {
                 .put("blur", PolicyStore.blurStrength(this)).put("speed", PolicyStore.speed(this))
                 .put("pin", PolicyStore.prefs(this).getString(PolicyStore.KEY_PIN, "").orEmpty())
                 .put("block_color", PolicyStore.blockColor(this))
+                .put("history", PolicyStore.prefs(this).getBoolean(PolicyStore.KEY_HISTORY, false))
+                .put("word_style", PolicyStore.wordStyle(this))
         }
         val original = Draft.fromJson(source)
         val draft = original.copy()
@@ -1586,7 +1706,8 @@ class MainActivity : Activity() {
         })
         if (profile.optString("account_type") == "parent") addView(card().apply {
             addView(title("🔔 התראות מיידיות", 18f))
-            addView(body("האפליקציה בודקת בקשות חדשות כל כמה דקות כשהיא סגורה. כדי לקבל התראה ברגע שהילד מבקש, מפעילים התראות באתר, בדפדפן של הטלפון הזה (פעם אחת).", size = 13f))
+            val pushOn = me?.optBoolean("push_on") == true
+            addView(body(if (pushOn) "✔ פועל: בקשות של הילדים מגיעות אליך מיד." else "האפליקציה בודקת בקשות חדשות כל כמה דקות כשהיא סגורה. כדי לקבל התראה ברגע שהילד מבקש, מפעילים התראות באתר, בדפדפן של הטלפון הזה (פעם אחת).", if (pushOn) Ui.LIME else Ui.MUTED, 13f))
             addView(button("הפעלת התראות מיידיות", Kind.SECONDARY) {
                 runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Account.BASE + "/app?tab=profile"))) }
                     .onFailure { toast("לא נמצא דפדפן בטלפון") }
@@ -1754,7 +1875,10 @@ class MainActivity : Activity() {
         addView(line(), LinearLayout.LayoutParams(0, dp(1), 1f))
     }
 
-    private fun clock(t: Long) = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(t))
+    /** A time of day; within the next hour, or not on a whole minute, with seconds. */
+    private fun clock(t: Long) = java.text.SimpleDateFormat(
+        if (t - System.currentTimeMillis() < 3_600_000 && (t / 1000) % 60 != 0L) "HH:mm:ss" else "HH:mm", java.util.Locale.US,
+    ).format(java.util.Date(t))
 
     private fun ago(t: Long): String {
         if (t <= 0) return "מזמן"
@@ -1797,7 +1921,8 @@ internal const val KEY_A11Y_CONSENT = "a11y_consent"
 /** Shown before the accessibility service is switched on (Google Play's prominent disclosure). */
 internal const val DISCLOSURE = "Veila משתמשת בשירות הנגישות של אנדרואיד כדי לראות מה מוצג במסך, וכך להסתיר תוכן לא מתאים, לחסום אתרים, חיפושים ואפליקציות שנבחרו, ולמדוד זמן מסך.\n\n" +
     "• התמונות והטקסט שעל המסך נבדקים בטלפון עצמו ולא נשלחים לשום מקום.\n" +
-    "• להורה (אם המכשיר מחובר) נשלחים רק: כמה דברים הוסתרו, כמה זמן השתמשו בכל אפליקציה, רשימת האפליקציות המותקנות, דגם הטלפון, ובקשות שהילד שולח בעצמו.\n" +
+    "• להורה (אם המכשיר מחובר) נשלחים רק: כמה דברים הוסתרו, כמה זמן השתמשו בכל אפליקציה, רשימת האפליקציות המותקנות, דגם הטלפון, ובקשות שהילד שולח בעצמו. אם ההורה הפעיל היסטוריית שימוש: גם באיזו אפליקציה השתמשו ומתי (נמחק אחרי 30 יום).\n" +
+    "• מילה שההורה חסם נמחקת אם מקלידים אותה. שום דבר אחר ממה שמקלידים לא נקרא ולא נשלח.\n" +
     "• Veila לא קוראת סיסמאות, לא מקליטה ולא שומרת צילומי מסך.\n\n" +
-    "אפשר לכבות את השירות בכל רגע בהגדרות הנגישות (בטלפון של ילד: עם קוד ההורה)."
+    "אפשר לכבות את השירות בכל רגע בהגדרות הנגישות (בטלפון של ילד: עם קוד ההורה).\n\nמדיניות הפרטיות המלאה: web-eosin-eta-59.vercel.app/privacy"
 

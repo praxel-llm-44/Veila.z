@@ -435,3 +435,28 @@ body { min-height: 100vh; overflow-x: hidden; }
 /* Seven weekday buttons fit on the narrowest phones (320px). */
 .days { flex-wrap: wrap; max-width: 100%; }
 @media (max-width: 360px) { .days { gap: 4px; } .day { width: 32px; height: 32px; } }
+
+/* Any time, to the second */
+.custom-time { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%; }
+.custom-time .input.num { width: 84px; flex: 0 0 auto; padding: 8px 10px; text-align: center; }
+.custom-time .err { flex-basis: 100%; }
+
+/* Usage history */
+.history .hist-days { flex-wrap: wrap; margin: 4px 0 10px; }
+.history .hist-days .day { width: auto; padding: 0 12px; border-radius: 999px; }
+.hist-sum { margin: 6px 0 10px; }
+.hist-list { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow-y: auto; }
+.hist-list li { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); min-width: 0; }
+.hist-list li:first-child { border-top: 0; }
+.hist-list .grow { min-width: 0; overflow-wrap: anywhere; }
+.hist-time { font-variant-numeric: tabular-nums; color: var(--muted, #9aa); font-size: 13px; white-space: nowrap; }
+@media (max-width: 380px) { .custom-time .input.num { width: 70px; } }
+
+/* Text pages (privacy) */
+.doc { max-width: 760px; margin: 32px auto; padding: 28px 26px; line-height: 1.7; overflow-wrap: anywhere; }
+.doc h1 { margin: 0 0 4px; }
+.doc h2 { font-size: 19px; margin: 26px 0 6px; }
+.doc ul { padding-inline-start: 22px; }
+.doc li { margin: 4px 0; }
+footer a { color: inherit; display: inline-block; padding: 8px 6px; min-height: 32px; text-underline-offset: 3px; }
+@media (max-width: 480px) { .doc { margin: 16px 10px; padding: 20px 16px; } }

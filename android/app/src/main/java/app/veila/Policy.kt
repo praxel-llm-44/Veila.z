@@ -222,6 +222,17 @@ object PolicyStore {
     const val KEY_PENDING_MANAGE = "pending_manage"
     const val KEY_PENDING_PIN = "pending_pin"
     /** A parent trying a child's settings on their own phone, for a few minutes. */
+    /** Server clock minus this phone's clock (ms), so locks and extra time end on the second. */
+    const val KEY_CLOCK_OFFSET = "clock_offset"
+    /** The lock and extra time as the server sent them; the stored ones may start a moment later (see RemoteSync). */
+    const val KEY_LOCK_SERVER = "lock_server"
+    const val KEY_PASS_SERVER = "pass_server"
+    /** Keep the usage history for the parents. */
+    const val KEY_HISTORY = "history"
+    /** Stretches of use not yet sent: JSON array of {a, s, e}. */
+    const val KEY_SESSIONS = "sessions"
+    /** Blocked words: "hide" (covered) or "blur" (blurred). */
+    const val KEY_WORD_STYLE = "word_style"
     const val KEY_PREVIEW_UNTIL = "preview_until"
     const val KEY_PREVIEW_SETTINGS = "preview_settings"
     const val KEY_PREVIEW_NAME = "preview_name"
@@ -233,7 +244,17 @@ object PolicyStore {
 
     fun parentUnlocked(ctx: Context) = prefs(ctx).getLong(KEY_PARENT_UNLOCK_UNTIL, 0) > System.currentTimeMillis()
 
-    fun filterPaused(ctx: Context) = prefs(ctx).getLong(KEY_FREE_UNTIL, 0) > System.currentTimeMillis()
+    /**
+     * The time on the server's clock. Locks, extra time and pauses come from the server, so they
+     * are compared with its clock: a phone whose clock is a few seconds off still ends them on the second.
+     */
+    fun now(ctx: Context): Long = System.currentTimeMillis() + prefs(ctx).getLong(KEY_CLOCK_OFFSET, 0)
+
+    fun filterPaused(ctx: Context) = prefs(ctx).getLong(KEY_FREE_UNTIL, 0) > now(ctx)
+
+    fun wordStyle(ctx: Context): String =
+        previewSettings(ctx)?.optString("word_style")?.takeIf { it == "blur" || it == "hide" }
+            ?: prefs(ctx).getString(KEY_WORD_STYLE, "hide") ?: "hide"
 
     fun blockColor(ctx: Context): String =
         previewSettings(ctx)?.optString("block_color")?.takeIf { it in setOf("black", "gray", "white") }

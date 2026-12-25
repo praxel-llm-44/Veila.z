@@ -23,7 +23,7 @@ export type DevicePolicy = {
   app_limits: Record<string, number>;
   always_allowed_apps: string[];
 };
-export type Settings = { policy: DevicePolicy; blur: number; speed: number; pin: string; block_color?: "black" | "gray" | "white" };
+export type Settings = { policy: DevicePolicy; blur: number; speed: number; pin: string; block_color?: "black" | "gray" | "white"; history?: boolean; word_style?: "hide" | "blur" };
 export type Report = {
   app_version?: string;
   model?: string;
@@ -198,7 +198,7 @@ export function Editor({ settings, apps, browser, title, onSave, saveNote, extra
           onChange={(id) => { const x = PRESETS.find((y) => y.id === id); if (x) setS((cur) => ({ ...cur, policy: x.apply(cur.policy) })); }} />
       </Section>
 
-      <Section title="מה לחסום" hint="חסום = מסך חסימה מלא עם כפתור לחזרה למסך הבית. טשטש = רק התמונה מטושטשת. 🖼 = מזוהה גם בתמונות ובסרטונים.">
+      <Section title="מה לחסום" hint="חסום = מוסתר לגמרי (מסך חסימה, או ריבוע אטום בצבע מסך החסימה), לא רואים ממנו כלום. טשטש = רק מטושטש, בעוצמה שבוחרים למטה. 🖼 = מזוהה גם בתמונות ובסרטונים.">
         <div className="cats">
           {CATEGORY_IDS.map((c) => (
             <div key={c} className="cat-row">
@@ -249,8 +249,13 @@ export function Editor({ settings, apps, browser, title, onSave, saveNote, extra
         </div>
       </Section>
 
-      <Section title="מילים חסומות" hint="מילה תוסתר בכל מקום שהיא מופיעה, גם בצורה ארוכה יותר. מה שהילד מקליד לא מוסתר.">
+      <Section title="מילים חסומות" hint="המילה מוסתרת בכל מקום שהיא מופיעה על המסך, גם בצורה ארוכה יותר (ובטשטוש, אם בחרתם טשטוש למילים). אם מקלידים אותה, היא נמחקת מיד, גם באמצע משפט.">
         <Chips items={p.blocked_keywords} placeholder="הקלד מילה ולחץ Enter" onChange={(blocked_keywords) => setP({ blocked_keywords })} />
+        <div className="field">
+          <span>איך להסתיר את המילים</span>
+          <Seg value={s.word_style ?? "hide"} options={[["hide", "⬛ הסתרה מלאה"], ["blur", "🌫 טשטוש"]]}
+            onChange={(v) => setS({ ...s, word_style: v as "hide" | "blur" })} />
+        </div>
       </Section>
 
       <Section title="אתרים חסומים" hint="האתר וכל תתי-האתרים שלו נחסמים במסך מלא.">
@@ -286,6 +291,13 @@ export function Editor({ settings, apps, browser, title, onSave, saveNote, extra
           <span>עוצמת הטשטוש (לתוכן שמוגדר &quot;טשטש&quot;): {s.blur >= 100 ? "מקסימום" : `${s.blur}%`}</span>
           <input type="range" min={0} max={100} value={s.blur} onChange={(e) => setS({ ...s, blur: Number(e.target.value) })} />
         </div>
+      </Section>
+
+      <Section title="📊 היסטוריית שימוש" hint="כשזה פועל, נשמר באילו אפליקציות השתמשו, מתי התחילו ומתי סיימו. ההיסטוריה נשמרת 30 יום ומופיעה בדף הזה, מעל ההגדרות.">
+        <label className="switch">
+          <input type="checkbox" data-testid="history-toggle" checked={s.history === true} onChange={(e) => setS({ ...s, history: e.target.checked })} />
+          <span>שמור היסטוריית שימוש</span>
+        </label>
       </Section>
 
       {extra}

@@ -32,15 +32,20 @@ import app.veila.Ui.title
 import org.json.JSONObject
 
 /** A child's (or the self user's) settings while they are being edited, in the server's shape. */
-class Draft(var policy: Policy, var blur: Int, var speed: Int, var pin: String, var blockColor: String = "black") {
+class Draft(
+    var policy: Policy, var blur: Int, var speed: Int, var pin: String, var blockColor: String = "black",
+    var history: Boolean = false, var wordStyle: String = "hide",
+) {
     fun toJson(): JSONObject = JSONObject()
         .put("policy", policy.toJson())
         .put("blur", blur.coerceIn(0, 100))
         .put("speed", speed.coerceIn(0, 3))
         .put("pin", pin.filter(Char::isDigit).take(12))
         .put("block_color", blockColor.takeIf { it in BLOCK_COLORS } ?: "black")
+        .put("history", history)
+        .put("word_style", if (wordStyle == "blur") "blur" else "hide")
 
-    fun copy() = Draft(policy, blur, speed, pin, blockColor)
+    fun copy() = Draft(policy, blur, speed, pin, blockColor, history, wordStyle)
     fun same(o: Draft) = toJson().toString() == o.toJson().toString()
 
     companion object {
@@ -50,6 +55,8 @@ class Draft(var policy: Policy, var blur: Int, var speed: Int, var pin: String, 
             o.optInt("speed", 2),
             o.optString("pin", ""),
             o.optString("block_color", "black").takeIf { it in BLOCK_COLORS } ?: "black",
+            o.optBoolean("history", false),
+            if (o.optString("word_style") == "blur") "blur" else "hide",
         )
 
         val BLOCK_COLORS = setOf("black", "gray", "white")
@@ -88,6 +95,13 @@ class SettingsEditor(
         root.addView(speedCard())
         root.addView(blockScreenCard(p))
         root.addView(displayCard(p))
+        root.addView(historyCard())
+    }
+
+    private fun historyCard() = a.card().apply {
+        addView(a.title("📊 היסטוריית שימוש", 18f))
+        addView(a.body("כשזה פועל, נשמר באילו אפליקציות השתמשו, מתי התחילו ומתי סיימו. נשמר 30 יום ומופיע במסך של הילד באפליקציה ובאתר."))
+        addView(switch("שמור היסטוריית שימוש", draft.history) { on -> draft.history = on; onChange() })
     }
 
     private fun change(f: (Policy) -> Policy, redraw: Boolean = false) {
@@ -237,8 +251,10 @@ class SettingsEditor(
 
     private fun wordsCard() = a.card().apply {
         addView(a.title("מילים חסומות", 18f))
-        addView(a.body("מילה תוסתר בכל מקום שהיא מופיעה, גם בצורה ארוכה יותר (\"הימור\" תופס גם \"הימורים\"). מה שמקלידים לא מוסתר."))
+        addView(a.body("המילה מוסתרת בכל מקום שהיא מופיעה על המסך, גם בצורה ארוכה יותר (\"הימור\" תופס גם \"הימורים\"). אם מקלידים אותה, היא נמחקת מיד, גם באמצע משפט."))
         addView(listEditor("הקלד מילה או ביטוי", "עוד אין מילים.", { it.blockedKeywords }, { p, l -> p.copy(blockedKeywords = l) }, { it.trim() }))
+        addView(a.label("איך להסתיר את המילים"))
+        addView(segmented(listOf("hide" to "⬛ הסתרה מלאה", "blur" to "🌫 טשטוש"), draft.wordStyle, stretch = true) { v -> draft.wordStyle = v; onChange() })
     }
 
     private fun sitesCard() = a.card().apply {

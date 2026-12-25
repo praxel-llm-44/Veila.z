@@ -113,7 +113,7 @@ const sync = async (dev, version = 0) => (await j(`${API}/api/device/sync`, { me
   ok(r.s === 200 && r.d.child.version === 2 && r.d.note === "", "parent on device saves settings");
   st = await sync(d2, 1);
   ok(st.settings && st.settings.policy.blocked_keywords.includes("הימורים") && st.settings.block_color === "white", "device gets the saved settings");
-  for (const [k, v] of [["lock_minutes", -1], ["lock_minutes", 99999999], ["pass_minutes", 2000], ["free_minutes", -5], ["free_minutes", "10"], ["pass_minutes", 1.5]]) {
+  for (const [k, v] of [["lock_minutes", -1], ["lock_minutes", 99999999], ["pass_minutes", 2000], ["free_minutes", -5], ["free_minutes", "10"], ["pass_minutes", 0.001]]) {
     r = await j(`${API}/api/device/manage`, { method: "POST", headers: pinH(d2, "2468"), body: { [k]: v } });
     ok(r.s === 400, `manage rejects ${k}=${JSON.stringify(v)}`);
   }
@@ -195,7 +195,7 @@ const sync = async (dev, version = 0) => (await j(`${API}/api/device/sync`, { me
   ok(r.s === 404, "stranger cannot answer our request");
   r = await j(`${API}/api/requests/${tId}`, { method: "POST", body: { approve: true } });
   ok(r.s === 401, "answering needs sign-in");
-  for (const bad of [{}, { approve: "yes" }, { approve: true, minutes: 2 }, { approve: true, minutes: 5000 }]) {
+  for (const bad of [{}, { approve: "yes" }, { approve: true, minutes: 0.1 }, { approve: true, minutes: 5000 }]) {
     r = await j(`${API}/api/requests/${tId}`, { method: "POST", headers: as(P), body: bad });
     ok(r.s === 400, `bad answer ${JSON.stringify(bad)} → 400`);
   }

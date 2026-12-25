@@ -39,6 +39,10 @@ export const SettingsSchema = z.object({
   pin: z.string().regex(/^\d{0,12}$/).optional().default(""),
   /** The colour of the "this content is blocked" screen. */
   block_color: z.enum(["black", "gray", "white"]).optional().default("black"),
+  /** Keep a history of which apps the child used and when, for the parents. */
+  history: z.boolean().optional().default(false),
+  /** The parent's blocked words: covered completely ("hide") or blurred ("blur"). */
+  word_style: z.enum(["hide", "blur"]).optional().default("hide"),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
@@ -60,6 +64,8 @@ export function defaultSettings(): Settings {
     speed: 2,
     pin: "",
     block_color: "black",
+    history: false,
+    word_style: "hide",
   };
 }
 
@@ -108,6 +114,7 @@ export function isLooser(prev: Settings, next: Settings): boolean {
   if (a.daily_limit_min > 0 && (b.daily_limit_min === 0 || b.daily_limit_min > a.daily_limit_min)) return true;
   for (const [app, min] of Object.entries(a.app_limits)) if (!(app in b.app_limits) || b.app_limits[app] > min) return true;
   if (next.blur < prev.blur) return true;
+  if (prev.word_style !== "blur" && next.word_style === "blur") return true;
   return false;
 }
 
@@ -120,5 +127,7 @@ export const ReportSchema = z.object({
   usage_min: z.record(z.string().max(120), z.number().int().min(0).max(1440)).optional(),
   apps: z.array(z.string().max(120)).max(600).optional(),
   platform: z.enum(["android", "browser"]).optional(),
+  /** Stretches of use, for the usage history: app name, start and end (ms). */
+  sessions: z.array(z.object({ a: z.string().max(120), s: z.number().int(), e: z.number().int() })).max(500).optional(),
 });
 export type Report = z.infer<typeof ReportSchema>;

@@ -41,7 +41,11 @@ const PIN_OK = /^\d{4,8}$/;
 
 const online = (d: Device, now: number) => now - d.last_seen < 8 * 60_000;
 const usageOf = (c: Child) => c.devices.reduce((s, d) => s + Object.values(d.report.usage_min ?? {}).reduce((a, b) => a + b, 0), 0);
-const clock = (t: number) => new Date(t).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+/** A time of day; within the next hour, or not on a whole minute, with seconds (a lock set to the second ends on the second). */
+const clock = (t: number) => new Date(t).toLocaleTimeString("he-IL", {
+  hour: "2-digit", minute: "2-digit",
+  ...(t - Date.now() < 3600_000 && Math.round(t / 1000) % 60 !== 0 ? { second: "2-digit" } : {}),
+});
 
 /* ------------------------------------------------------------------ page */
 
@@ -435,7 +439,7 @@ function ChildView({ c, now, self, onBack, onPatch, onReload, onError }: {
         <div className="quick glass">
           <div>
             <b>{locked ? `🔒 נעול עד ${clock(c.lock_until)}` : c.pass_until > now ? `⏱ זמן נוסף עד ${clock(c.pass_until)}` : "פעולות מהירות"}</b>
-            <p className="muted small">משפיע על כל המכשירים של {c.name} תוך כ-3 דקות. שיחות טלפון תמיד זמינות.</p>
+            <p className="muted small">מגיע למכשירים של {c.name} תוך כשנייה כשהמסך שלהם דולק. שיחות טלפון תמיד זמינות.</p>
           </div>
           <div className="row">
             {locked ? <button className="btn btn-primary" onClick={() => act({ lock_minutes: 0 })}>🔓 שחרר נעילה</button> : (
@@ -448,9 +452,10 @@ function ChildView({ c, now, self, onBack, onPatch, onReload, onError }: {
                 <option value="720">עד הבוקר (12 שע׳)</option>
               </select>
             )}
-            {[15, 30, 60].map((m) => <button key={m} className="btn" onClick={() => act({ pass_minutes: m })}>+{m} דק׳</button>)}
+            {[5, 15, 30, 60].map((m) => <button key={m} className="btn" onClick={() => act({ pass_minutes: m })}>+{m} דק׳</button>)}
             {c.pass_until > now && <button className="btn ghost" onClick={() => act({ pass_minutes: 0 })}>בטל זמן נוסף</button>}
           </div>
+          <CustomTime locked={locked} onGive={(m) => act({ pass_minutes: m })} onLock={(m) => act({ lock_minutes: m })} />
           <div className="row">
             {c.free_until > now
               ? <><span className="pill warn">⏸ הסינון מושהה עד {clock(c.free_until)}</span><button className="btn ghost small-btn" onClick={() => act({ free_minutes: 0 })}>החזר את הסינון עכשיו</button></>
@@ -493,6 +498,8 @@ function ChildView({ c, now, self, onBack, onPatch, onReload, onError }: {
           ))}
         </div>
       </div>
+
+      {!self && <History c={c} />}
 
       <Editor
         key={c.id}
@@ -718,6 +725,108 @@ function PinPanel({ hasPin, onChange }: { hasPin: boolean; onChange: (m: Me) => 
   );
 }
 
+/** Minutes and seconds the parent types, as minutes (4 min 30 s = 4.5). Null when not a usable time. */
+function typedMinutes(min: string, sec: string, max = 24 * 60): number | null {
+  const m = min.trim().replace(",", "."), s = sec.trim().replace(",", ".");
+  if (!m && !s) return null;
+  const mv = m ? Number(m) : 0, sv = s ? Number(s) : 0;
+  if (!Number.isFinite(mv) || !Number.isFinite(sv) || mv < 0 || sv < 0) return null;
+  const secs = Math.round(mv * 60 + sv);
+  if (secs < 1 || secs > max * 60) return null;
+  return secs / 60;
+}
+
+/** "5 דקות", "4 דקות ו-30 שניות", "45 שניות", "שעה ו-10 דקות". */
+function durationText(min: number): string {
+  const secs = Math.round(min * 60);
+  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), s = secs % 60;
+  const parts: string[] = [];
+  if (h) parts.push(h === 1 ? "שעה" : h === 2 ? "שעתיים" : `${h} שעות`);
+  if (m) parts.push(m === 1 ? "דקה" : `${m} דקות`);
+  if (s) parts.push(`${s} שניות`);
+  if (!parts.length) return "0 שניות";
+  return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} ו-${parts[parts.length - 1]}`;
+}
+
+/** Any time, to the second: give extra time or lock for exactly that long. */
+function CustomTime({ locked, onGive, onLock, onlyGive = false, giveLabel = "⏱ תן" }: {
+  locked?: boolean; onGive: (m: number) => void; onLock?: (m: number) => void; onlyGive?: boolean; giveLabel?: string;
+}) {
+  const [min, setMin] = useState("");
+  const [sec, setSec] = useState("");
+  const [err, setErr] = useState("");
+  function run(f: (m: number) => void, max: number) {
+    const v = typedMinutes(min, sec, max);
+    if (v == null) { setErr(`כתבו כמה דקות ו/או שניות (עד ${durationText(max)})`); return; }
+    setErr(""); setMin(""); setSec("");
+    f(v);
+  }
+  return (
+    <div className="custom-time" data-testid="custom-time">
+      <span className="muted small">זמן אחר:</span>
+      <input className="input num" inputMode="decimal" placeholder="דקות" aria-label="דקות" value={min} onChange={(e) => setMin(e.target.value)} />
+      <input className="input num" inputMode="numeric" placeholder="שניות" aria-label="שניות" value={sec} onChange={(e) => setSec(e.target.value)} />
+      <button className="btn small-btn btn-primary" onClick={() => run(onGive, 24 * 60)}>{giveLabel}</button>
+      {!onlyGive && !locked && onLock && <button className="btn small-btn" onClick={() => run(onLock, 7 * 24 * 60)}>🔒 נעל</button>}
+      {err && <span className="err small" role="alert">{err}</span>}
+    </div>
+  );
+}
+
+type Session = { app: string; start: number; end: number; device: string };
+
+/** The child's usage history: which apps, from when to when. Only while the parent has it on. */
+function History({ c }: { c: Child }) {
+  const on = (c.pending ?? c.settings).history === true;
+  const [day, setDay] = useState(0);
+  const [list, setList] = useState<Session[] | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    if (!on) return;
+    let live = true;
+    const load = () => {
+      const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - day);
+      const end = new Date(start); end.setDate(end.getDate() + 1);
+      api<{ sessions: Session[] }>(`/api/children/${c.id}/history?from=${start.getTime()}&to=${end.getTime()}`)
+        .then((r) => live && (setList(r.sessions), setErr("")))
+        .catch((e) => live && setErr(e instanceof Error ? e.message : "שגיאה"));
+    };
+    load();
+    const t = setInterval(() => document.visibilityState === "visible" && load(), 30_000);
+    return () => { live = false; clearInterval(t); };
+  }, [on, day, c.id]);
+  if (!on) return null;
+  const hm = (t: number) => new Date(t).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+  const days = ["היום", "אתמול", ...[2, 3, 4, 5, 6].map((n) => { const d = new Date(); d.setDate(d.getDate() - n); return d.toLocaleDateString("he-IL", { weekday: "short", day: "numeric" }); })];
+  const sessions = list ?? [];
+  const first = sessions.length ? Math.min(...sessions.map((x) => x.start)) : 0;
+  const last = sessions.length ? Math.max(...sessions.map((x) => x.end)) : 0;
+  const total = sessions.reduce((a, x) => a + (x.end - x.start), 0);
+  return (
+    <div className="glass panel history" data-testid="history">
+      <div className="panel-head"><h3>📊 היסטוריית שימוש</h3></div>
+      <div className="days hist-days">
+        {days.map((d, i) => <button key={i} className={`day ${i === day ? "on" : ""}`} onClick={() => { setDay(i); setList(null); }}>{d}</button>)}
+      </div>
+      {err && <p className="err small">{err}</p>}
+      {list == null && !err && <div className="loading"><span className="spin" /></div>}
+      {list != null && sessions.length === 0 && <p className="muted small">אין שימוש שנשמר ביום הזה. ההיסטוריה נשמרת מהרגע שהפעלתם אותה.</p>}
+      {sessions.length > 0 && (
+        <p className="small hist-sum">התחיל ב-<b>{hm(first)}</b> · סיים ב-<b>{hm(last)}</b> · סה״כ <b>{minutes(Math.round(total / 60000))}</b></p>
+      )}
+      <ul className="hist-list">
+        {sessions.slice(0, 300).map((x, i) => (
+          <li key={i}>
+            <span className="hist-time" dir="ltr">{hm(x.start)}–{hm(x.end)}</span>
+            <span className="grow" dir="auto">{x.app}</span>
+            <span className="muted small">{durationText(Math.max(1, Math.round((x.end - x.start) / 1000)) / 60)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 const REQ_TEXT: Record<Req["kind"], string> = { time: "מבקש עוד זמן", site: "מבקש לפתוח אתר", app: "מבקש לפתוח אפליקציה", content: "מבקש לראות תוכן שנחסם" };
 
 function Requests({ list, onDone, onError }: { list: Req[]; onDone: () => void; onError: (e: unknown) => void }) {
@@ -753,6 +862,9 @@ function Requests({ list, onDone, onError }: { list: Req[]; onDone: () => void; 
                 ))}
             <button className="btn ghost small-btn" disabled={busy === r.id} onClick={() => answer(r, false)}>✕ דחה</button>
           </div>
+          {(r.kind === "time" || r.kind === "content") && (
+            <CustomTime onlyGive giveLabel="✔ אשר" onGive={(m) => answer(r, true, m)} />
+          )}
         </div>
       ))}
     </div>

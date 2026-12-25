@@ -6,11 +6,14 @@ import { SettingsSchema } from "@/lib/server/settings";
 
 export const OPTIONS = preflight;
 
+/** Minutes, with a fraction for seconds (4.5 = 4 minutes 30 seconds); 0 ends it. */
+const mins = (max: number) => z.number().min(0).max(max).refine((v) => v === 0 || v >= 1 / 60, "לפחות שנייה").optional();
+
 const Schema = z.object({
   settings: SettingsSchema.optional(),
-  lock_minutes: z.number().int().min(0).max(7 * 24 * 60).optional(),
-  pass_minutes: z.number().int().min(0).max(24 * 60).optional(),
-  free_minutes: z.number().int().min(0).max(24 * 60).optional(),
+  lock_minutes: mins(7 * 24 * 60),
+  pass_minutes: mins(24 * 60),
+  free_minutes: mins(24 * 60),
 });
 
 /**
