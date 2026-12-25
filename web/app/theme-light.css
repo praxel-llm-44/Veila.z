@@ -1,0 +1,122 @@
+/*
+ * Light mode: the same calm look as the Android app (light page, white cards, indigo accent).
+ * Turned on by data-theme="light" on <html> (the ☀️ button in the header).
+ * --lime keeps its name everywhere, but here it holds the indigo accent.
+ */
+html[data-theme="light"] {
+  --bg: #f5f4fa;
+  --panel: #ffffff;
+  --panel-2: #f1f0f6;
+  --line: #e6e4ef;
+  --text: #1b1a2e;
+  --muted: #5e5c73;
+  --lime: #5b4bdb;
+  --lime-dim: #4a3bc4;
+  --danger: #b42318;
+  --on-accent: #ffffff;
+  --tint: rgba(91, 75, 219, .10);
+  --tint-line: rgba(91, 75, 219, .30);
+  --warn: #8a5a00;
+  color-scheme: light;
+}
+
+html[data-theme="light"] body { background: var(--bg); color: var(--text); }
+
+/* Background: two very soft glows on the light page, no grid. */
+html[data-theme="light"] .aurora { background: var(--bg); }
+html[data-theme="light"] .aurora i:nth-child(1) { background: #5b4bdb; opacity: .13; }
+html[data-theme="light"] .aurora i:nth-child(2) { background: #ffb38a; opacity: .22; }
+html[data-theme="light"] .aurora i:nth-child(3) { background: #8fd3c0; opacity: .12; }
+html[data-theme="light"] .aurora::after { display: none; }
+
+/* Cards: white, soft shadow, no glass. */
+html[data-theme="light"] .glass,
+html[data-theme="light"] .card { background: #fff; border-color: var(--line); backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: 0 1px 2px rgba(27, 26, 46, .04), 0 10px 30px rgba(27, 26, 46, .06); }
+html[data-theme="light"] .modal,
+html[data-theme="light"] .lang-pop { background: #fff; box-shadow: 0 30px 80px rgba(27, 26, 46, .22); }
+html[data-theme="light"] .modal-bg { background: rgba(27, 26, 46, .35); }
+
+/* Text on the accent colour is white. */
+html[data-theme="light"] .btn-primary,
+html[data-theme="light"] .nav-cta,
+html[data-theme="light"] .seg button.on,
+html[data-theme="light"] .day.on,
+html[data-theme="light"] .mock-btn,
+html[data-theme="light"] .how-steps .card::before,
+html[data-theme="light"] .block-preview .bp-btn,
+html[data-theme="light"] .price-badge,
+html[data-theme="light"] .veil-card button.primary { color: var(--on-accent) !important; }
+html[data-theme="light"] .tabs button.on { background: var(--text); color: #fff; }
+html[data-theme="light"] .btn-primary { box-shadow: 0 8px 22px rgba(91, 75, 219, .25); }
+html[data-theme="light"] .btn-primary:hover { box-shadow: 0 10px 28px rgba(91, 75, 219, .35); }
+html[data-theme="light"] .btn { background: #fff; }
+html[data-theme="light"] .btn-primary { background: var(--lime); }
+html[data-theme="light"] .btn-primary:hover { background: var(--lime-dim); }
+html[data-theme="light"] .btn.ghost { background: transparent; }
+html[data-theme="light"] .btn:hover { border-color: #cfcbe3; }
+html[data-theme="light"] .btn.select option { background: #fff; color: var(--text); }
+
+/* Fields */
+html[data-theme="light"] .input,
+html[data-theme="light"] .time input { background: #f9f8fc; color: var(--text); border-color: var(--line); color-scheme: light; }
+html[data-theme="light"] .input:focus { background: #fff; outline: 2px solid var(--tint-line); border-color: var(--lime); }
+
+/* Light tints of the accent */
+html[data-theme="light"] .pill,
+html[data-theme="light"] .eyebrow,
+html[data-theme="light"] .f-icon,
+html[data-theme="light"] .plus,
+html[data-theme="light"] .badge-blur,
+html[data-theme="light"] .lang-list button.on { background: #ece9ff; color: #2e2580; border-color: transparent; }
+html[data-theme="light"] .eyebrow { border: 1px solid #ddd8fa; }
+html[data-theme="light"] .choice-card { background: #fff; }
+html[data-theme="light"] .choice-card.on { background: #f4f2ff; box-shadow: 0 0 0 3px var(--tint); }
+html[data-theme="light"] .kid:hover { border-color: var(--tint-line); }
+html[data-theme="light"] .requests { border-color: var(--tint-line); }
+html[data-theme="light"] .price-card.best { box-shadow: 0 0 0 3px var(--tint), 0 10px 30px rgba(27, 26, 46, .08); }
+html[data-theme="light"] .plan { background: linear-gradient(120deg, #ece9ff, #ffece2); border-color: #ddd8fa; }
+html[data-theme="light"] .code { background: #f4f2ff; border-color: var(--tint-line); text-shadow: none; }
+html[data-theme="light"] .auth-logo { box-shadow: 0 10px 30px rgba(91, 75, 219, .2); }
+html[data-theme="light"] .dot { background: #b9b6cc; }
+html[data-theme="light"] .dot.on { box-shadow: 0 0 0 3px var(--tint); }
+html[data-theme="light"] .ok-box { background: #ddf3ea; border-color: #b6e3cf; color: #1f6b55; }
+html[data-theme="light"] .ok { color: #1f6b55; }
+html[data-theme="light"] .hero h1 em { background: linear-gradient(90deg, #5b4bdb, #d9653f); -webkit-background-clip: text; background-clip: text; }
+
+/* Grey surfaces that were dark see-through boxes */
+html[data-theme="light"] .tabs,
+html[data-theme="light"] .kid-stats div,
+html[data-theme="light"] .dev-icon,
+html[data-theme="light"] .feed-icon,
+html[data-theme="light"] .badge-allow { background: var(--panel-2); }
+html[data-theme="light"] .ring { background: radial-gradient(closest-side, #fff 78%, transparent 80% 100%), conic-gradient(var(--lime) calc(var(--p) * 1%), #e4e2ee 0); }
+
+/* Warnings and errors, readable on white */
+html[data-theme="light"] .alert { background: #fde7de; border-color: #f6c7b5; color: #b42318; }
+html[data-theme="light"] .pill.warn,
+html[data-theme="light"] .warn-box { background: #fff0c7 !important; color: var(--warn); border-color: #f0d696 !important; }
+html[data-theme="light"] .warn-text,
+html[data-theme="light"] .warn-box b { color: var(--warn); }
+html[data-theme="light"] .notice { border-color: #f0d696; }
+html[data-theme="light"] .btn.danger { border-color: #f6c7b5; }
+html[data-theme="light"] .chip button { background: #fde7de; }
+
+/* Floating bars */
+html[data-theme="light"] .savebar,
+html[data-theme="light"] .autosave { background: rgba(255, 255, 255, .95); box-shadow: 0 8px 24px rgba(27, 26, 46, .12); }
+html[data-theme="light"] .autosave.saved { color: #1f6b55; border-color: #b6e3cf; }
+html[data-theme="light"] .autosave.pending,
+html[data-theme="light"] .autosave.error { color: var(--warn); border-color: #f0d696; }
+
+/* The phones drawn on the home page */
+html[data-theme="light"] .mock { background: #1b1a2e; border-color: #2c2a45; box-shadow: 0 30px 60px rgba(27, 26, 46, .25); }
+html[data-theme="light"] .mock-screen { background: linear-gradient(160deg, #ffffff, #f1f0f6); color: var(--text); }
+html[data-theme="light"] .mock-row { background: #e6e4ef; }
+html[data-theme="light"] .mock-kid { background: #f5f4fa; }
+html[data-theme="light"] .mock-img.veiled span { background: rgba(255, 255, 255, .55); color: #2e2580; }
+
+/* Header buttons */
+html[data-theme="light"] .icon-toggle,
+html[data-theme="light"] .lang-btn { background: #fff; }
+html[data-theme="light"] .dl-facts div { background: var(--panel-2); }
+html[data-theme="light"] .dl-logo { box-shadow: 0 12px 30px rgba(27, 26, 46, .18); }

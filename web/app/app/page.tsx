@@ -351,7 +351,7 @@ function ConnectDevice({ child, onError }: { child: Pick<Child, "id" | "name">; 
             <button className="btn" onClick={() => copy("link", code.link)}>{copied === "link" ? "✔ הועתק" : "🔗 העתק קישור"}</button>
           </div>
           <div className="pair-steps">
-            <div><b>📱 אנדרואיד</b><p className="muted small">מורידים מ-<a href="/veila.apk">veila.apk</a>, פותחים ובוחרים &quot;הגדרת מכשיר ילד&quot;.</p></div>
+            <div><b>📱 אנדרואיד</b><p className="muted small">מורידים מ<a href="/download">דף ההורדה</a>, פותחים ובוחרים &quot;הגדרת מכשיר ילד&quot;.</p></div>
             <div><b>💻 מחשב</b><p className="muted small">מתקינים את <a href="/computer">התוסף ל-Chrome/Edge</a>, לוחצים על הסמל ומקלידים את הקוד.</p></div>
           </div>
         </>

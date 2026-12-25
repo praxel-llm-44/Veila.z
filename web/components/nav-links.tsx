@@ -6,7 +6,9 @@ import { useEffect, useState } from "react";
 import { AUTH_EVENT, storedSession } from "@/lib/client/auth";
 
 /** Header links: "sign in" only for visitors; a signed-in parent sees their account instead. */
-export function NavLinks() {
+type Labels = { computer: string; demo: string; download: string; login: string; signup: string; account: string };
+
+export function NavLinks({ t }: { t: Labels }) {
   const path = usePathname();
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
   useEffect(() => {
@@ -21,10 +23,11 @@ export function NavLinks() {
   }, [path]);
   return (
     <div className="nav-links">
-      <Link href="/computer" className="hide-sm">למחשב</Link>
-      <Link href="/demo" className="hide-sm">הדגמה</Link>
-      {signedIn === false && <Link href="/login?mode=login" data-testid="nav-login">כניסה</Link>}
-      <Link href="/app" className="nav-cta">{signedIn === false ? "הרשמה" : "החשבון שלי"}</Link>
+      <Link href="/download" className="hide-sm" data-testid="nav-download">{t.download}</Link>
+      <Link href="/computer" className="hide-md">{t.computer}</Link>
+      <Link href="/demo" className="hide-md">{t.demo}</Link>
+      {signedIn === false && <Link href="/login?mode=login" data-testid="nav-login">{t.login}</Link>}
+      <Link href="/app" className="nav-cta">{signedIn === false ? t.signup : t.account}</Link>
     </div>
   );
 }

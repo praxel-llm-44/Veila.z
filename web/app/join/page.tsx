@@ -26,7 +26,7 @@ function Join() {
             <div>
               <b>📱 בטלפון אנדרואיד</b>
               <ol>
-                <li><a href="/veila.apk" download>מורידים את Veila</a> ומתקינים (אם מופיעה אזהרה: &quot;התקן בכל זאת&quot;).</li>
+                <li><a href={`/download${code ? `?code=${code}` : ""}`}>מורידים את Veila</a> ומתקינים (אם מופיעה אזהרה: &quot;התקן בכל זאת&quot;).</li>
                 <li>פותחים את Veila ולוחצים <b>&quot;הגדרת מכשיר ילד&quot;</b>.</li>
                 <li>מקלידים את הקוד{code ? " שלמעלה" : ""} ומפעילים את Veila בהגדרות הנגישות.</li>
               </ol>
@@ -43,7 +43,7 @@ function Join() {
             </div>
           )}
         </div>
-        <a className="btn wide" href={code ? "/veila.apk" : "/"} download={!!code}>{code ? "הורדת האפליקציה" : "לדף הבית"}</a>
+        <a className="btn wide" href={code ? `/download?code=${code}` : "/"}>{code ? "להורדת האפליקציה" : "לדף הבית"}</a>
       </div>
     </main>
   );
