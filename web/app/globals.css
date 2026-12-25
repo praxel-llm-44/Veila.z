@@ -534,13 +534,14 @@ footer a { color: inherit; display: inline-block; padding: 8px 6px; min-height: 
 .nav-links a { display: inline-flex; align-items: center; min-height: 40px; white-space: nowrap; }
 .nav-cta { white-space: nowrap; }
 .dl-foot a { display: inline-block; padding: 8px 4px; }
-.nav-end, .nav-end .nav-links { min-width: 0; }
-@media (max-width: 380px) {
+.nav { flex-wrap: wrap; row-gap: 6px; }
+.nav-end { margin-inline-start: auto; flex-wrap: nowrap; }
+@media (max-width: 480px) {
   .brand span.brand-name { display: none; }
   .nav { gap: 8px; }
   .nav-end { gap: 5px; }
   .nav-end .nav-links { gap: 6px; }
-  .nav-links a { font-size: 13px; max-width: 92px; overflow: hidden; text-overflow: ellipsis; display: inline-block; line-height: 40px; }
-  .nav-links a.nav-cta { padding: 0 10px; line-height: 34px; min-height: 34px; }
+  .nav-links a { font-size: 13px; }
+  .nav-links a.nav-cta { padding: 0 10px; min-height: 36px; }
   .icon-toggle, .lang-btn { width: 36px; min-width: 36px; height: 36px; font-size: 15px; }
 }
