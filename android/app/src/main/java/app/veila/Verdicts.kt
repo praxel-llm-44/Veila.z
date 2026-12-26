@@ -9,6 +9,8 @@ package app.veila
  *  - a whole screen (video, games) needs a clearer signal than a single picture;
  *  - for objects (weapons, alcohol, ...) the model's top guess must be in that group,
  *    or the score must be well above the bar;
+ *  - a whole screen counts only when two separate looks (all of it, its centre) agree;
+ *  - a soft or blurry picture needs a higher score (blur fools the models);
  *  - a hit that is not "strong" must be seen twice in a row before it is acted on, so one
  *    odd video frame never blocks the screen;
  *  - only a strong, confirmed hit in a "block" category closes the whole screen; anything
@@ -47,11 +49,14 @@ object Verdicts {
     /** Below this, a picture is blurry (see [sharpness]): skin-coloured blur fools the nudity model. */
     const val BLURRY = 8f
     const val BLURRY_EXTRA = 0.25f
+    /** Somewhat soft (thumbnails blown up, low-quality video): a smaller extra margin. */
+    const val SOFT = 12f
+    const val SOFT_EXTRA = 0.10f
 
     fun nsfw(s: Nsfw, isAd: Boolean, whole: Boolean, p: Policy, sharpness: Float = 99f): Hit? {
         val lv = level(p.sensitivity)
         val blurry = sharpness < BLURRY
-        val extra = if (blurry) BLURRY_EXTRA else 0f
+        val extra = if (blurry) BLURRY_EXTRA else if (sharpness < SOFT) SOFT_EXTRA else 0f
         // A very blurry picture is never "sure": it may be blurred, never close the screen.
         fun hit(cat: String, score: Float, b: Float) = Hit(cat, score, !blurry && strong(score, b))
         val eBar = (bar(EXPLICIT_T, lv, whole) + extra).coerceAtMost(0.97f)
@@ -129,10 +134,11 @@ object Verdicts {
         if (OBJECT_CATEGORIES.none(p::hides) || objects.isEmpty()) return null
         val h1 = objects(objects[0](), isAd, whole, p)
         if (objects.size == 1) return h1
-        // A whole screen: "sure" only when the full view and its centre agree.
-        val h2 = objects(objects[1](), isAd, whole, p)
-        if (h1 != null && h2 != null && h1.category == h2.category) return h1.copy(strong = h1.strong && h2.strong)
-        return (h1 ?: h2)?.copy(strong = false)
+        // A whole screen (video, games): hidden only when the full view and its centre agree.
+        // One look alone is too often a dark frame or a toy; it is not enough.
+        if (h1 == null) return null
+        val h2 = objects(objects[1](), isAd, whole, p) ?: return null
+        return if (h1.category == h2.category) h1.copy(strong = h1.strong && h2.strong) else null
     }
 
     val NSFW_CATEGORIES = listOf("nudity", "sexual_suggestive", "immodest_ads")

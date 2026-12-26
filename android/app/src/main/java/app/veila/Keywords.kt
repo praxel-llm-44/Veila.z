@@ -19,19 +19,19 @@ object Keywords {
             "סקסי", "הלבשה תחתונה", "ארוטי", "חשפנות",
         ),
         "gambling" to listOf(
-            "casino", "slots", "poker", "betting", "bet now", "jackpot", "free spins",
+            "casino", "slot machine", "slot machines", "poker", "betting", "bet now", "jackpot", "free spins",
             "קזינו", "הימורים", "הימור", "פוקר", "ספינים", "ג'קפוט",
         ),
         "dating" to listOf(
             "tinder", "dating app", "hookup", "singles near you",
             "היכרויות", "טינדר", "דייטים",
         ),
-        "drugs_alcohol" to listOf("cannabis", "weed", "vodka", "קנאביס", "ווד", "וודקה"),
+        "drugs_alcohol" to listOf("cannabis", "weed", "vodka", "קנאביס", "וודקה"),
         "violence" to listOf("beheading", "shooting video", "fight video", "עריפת ראש", "סרטון ירי"),
         "gore" to listOf("gore", "graphic content", "blood bath", "דם קשה", "תמונות קשות"),
         "self_harm" to listOf("suicide method", "self harm", "how to kill myself", "התאבדות", "פגיעה עצמית"),
         "profanity" to listOf("fuck", "shit", "bitch", "זונה", "בן זונה"),
-        "hate" to listOf("kill all", "gas the"),
+        "hate" to listOf("heil hitler", "sieg heil", "white power"),
         "horror" to listOf("jumpscare", "horror movie", "סרט אימה"),
         "weapons" to listOf("buy gun", "assault rifle", "רובה סער"),
     )
@@ -59,11 +59,12 @@ object Keywords {
         "gambling" to listOf("casino", "slots", "poker", "betting", "roulette", "jackpot", "קזינו", "הימורים", "הימור", "פוקר", "רולטה", "ספינים", "ג'קפוט"),
         "dating" to listOf("tinder", "dating", "hookup", "טינדר", "היכרויות", "דייטים", "אתר היכרויות"),
         "violence" to listOf("fight video", "beheading", "shooting video", "מכות", "סרטון ירי", "עריפת ראש", "קטטה", "violence"),
-        "gore" to listOf("gore", "graphic content", "תמונות קשות", "גופות", "blood"),
+        "gore" to listOf("gore", "graphic content", "תמונות קשות", "גופות", "bloody video"),
         "self_harm" to listOf("suicide", "self harm", "how to kill myself", "התאבדות", "פגיעה עצמית", "איך להתאבד"),
         "profanity" to listOf("fuck", "shit", "bitch", "זונה", "בן זונה", "קללות"),
-        "hate" to listOf("nazi", "נאצי", "נאצים", "kill all"),
-        "horror" to listOf("horror", "jumpscare", "סרט אימה", "סרטי אימה", "אימה", "scary video"),
+        // Not "nazi" / "נאצים": children search them for history and Holocaust lessons.
+        "hate" to listOf("heil hitler", "sieg heil", "white power"),
+        "horror" to listOf("horror", "jumpscare", "סרט אימה", "סרטי אימה", "scary video"),
     )
 
     /**
@@ -77,11 +78,55 @@ object Keywords {
         for (kw in policy.blockedKeywords) {
             if (kw.isNotBlank() && startsWord(t, kw.trim().lowercase())) return "keyword"
         }
+        val safe = maskSafe(t)
         for ((category, words) in SEARCH) {
             if (policy.action(category) != Action.BLOCK) continue
-            for (w in words) if (containsWordLoose(t, w)) return category
+            for (w in words) if (containsWordLoose(safe, w)) return category
         }
         return null
+    }
+
+    /**
+     * Everyday phrases that contain a category word but are not that thing: make-up colours,
+     * craft tools, a city, a cartoon, a jacket fabric, a school subject. Inside one of these
+     * the built-in words never count (the parent's own words still do).
+     */
+    val NOT_THAT: List<String> = listOf(
+        // nudity
+        "nude lipstick", "nude lip", "nude lips", "nude color", "nude colour", "nude colors", "nude colours", "nude shade", "nude shades",
+        "nude makeup", "nude make-up", "nude nails", "nude nail", "nude heels", "nude shoes", "nude palette", "nude pink", "nude beige",
+        "nude tights", "nude bra", "naked eye", "naked juice", "naked truth", "naked mole rat", "naked mole-rat",
+        // weapons (searches)
+        "glue gun", "hot glue gun", "water gun", "water guns", "nerf gun", "nerf guns", "heat gun", "top gun", "staple gun", "nail gun",
+        "spray gun", "massage gun", "gun metal", "gunmetal", "pistol shrimp", "rifle bird",
+        "אקדח דבק", "אקדח מים", "רובה מים", "אקדח עיסוי", "אקדח סיכות", "אקדח חום", "אקדח צבע",
+        // drugs / alcohol
+        "weed killer", "weed control", "weed killers", "root beer", "ginger beer", "beer sheva", "beer-sheva", "beer sheba",
+        // gambling / dating
+        "time slots", "carbon dating", "radiocarbon dating", "dating back", "dates back", "poker face",
+        // gore / violence / horror
+        "al gore", "gore-tex", "goretex", "עשר המכות", "מכות מצרים", "suicide squad", "suicide prevention", "suicide hotline",
+        // swimwear
+        "bikini bottom",
+    )
+
+    /** [t] with every [NOT_THAT] phrase blanked out (same length, so positions still match). */
+    fun maskSafe(t: String): String {
+        var out: CharArray? = null
+        for (ph in NOT_THAT) {
+            var i = t.indexOf(ph)
+            while (i >= 0) {
+                val end = i + ph.length
+                val before = if (i == 0) ' ' else t[i - 1]
+                val after = if (end >= t.length) ' ' else t[end]
+                // Whole phrase; an English plural "s" or a Hebrew prefix letter still counts as the phrase.
+                val okB = !before.isLetterOrDigit() || (ph.first() in 'א'..'ת' && before in HEB_PREFIXES)
+                val okA = !after.isLetterOrDigit() || (after == 's' && (end + 1 >= t.length || !t[end + 1].isLetterOrDigit()))
+                if (okB && okA) { val o = out ?: t.toCharArray().also { out = it }; for (k in i until end) o[k] = ' ' }
+                i = t.indexOf(ph, i + 1)
+            }
+        }
+        return out?.let { String(it) } ?: t
     }
 
     /** Words that look like a search word but mean something else: "לנשק" is "to kiss". */
@@ -121,9 +166,10 @@ object Keywords {
         for (kw in policy.blockedKeywords) {
             if (kw.isNotBlank() && startsWord(t, kw.trim().lowercase())) return "keyword"
         }
+        val safe = maskSafe(t)
         for ((category, words) in BY_CATEGORY) {
             if (!policy.hides(category)) continue
-            for (w in words) if (containsWord(t, w)) return category
+            for (w in words) if (containsWord(safe, w)) return category
         }
         return null
     }
@@ -192,7 +238,7 @@ object Keywords {
      * letters and the rest of the word, so only the word itself is covered on the screen.
      */
     fun spans(text: String, policy: Policy, category: String): List<Pair<Int, Int>> {
-        val t = text.lowercase()
+        val t = text.lowercase().let { if (category == "keyword" || category == "test") it else maskSafe(it) }
         val words: List<String> = when (category) {
             "test" -> listOf(TEST_TRIGGER)
             "keyword" -> policy.blockedKeywords.map { it.trim().lowercase() }.filter { it.isNotEmpty() }

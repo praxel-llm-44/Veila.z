@@ -123,6 +123,8 @@ export const ReportSchema = z.object({
   app_version: z.string().max(40).optional(),
   model: z.string().max(80).optional(),
   service_on: z.boolean().optional(),
+  /** Uninstall protection (device admin) is on. */
+  admin_on: z.boolean().optional(),
   blocked_count: z.number().int().min(0).optional(),
   usage_min: z.record(z.string().max(120), z.number().int().min(0).max(1440)).optional(),
   apps: z.array(z.string().max(120)).max(600).optional(),

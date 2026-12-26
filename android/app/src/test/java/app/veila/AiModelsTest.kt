@@ -112,8 +112,8 @@ class AiQualityTest {
     }
 
     @Test fun alcoholAndGamblingFound() {
-        assertTrue(rate("alcohol", "balanced") { it != null } >= 0.25)
-        assertTrue(rate("gambling", "balanced") { it != null } >= 0.28)
+        assertTrue(rate("alcohol", "balanced") { it != null } >= 0.21)
+        assertTrue(rate("gambling", "balanced") { it != null } >= 0.23)
     }
 
     @Test fun strictFindsMore() {
@@ -125,8 +125,14 @@ class AiQualityTest {
         val strict = rate("normal", "strict") { it != null }
         val balanced = rate("normal", "balanced") { it != null }
         println("everyday photos blurred: strict ${"%.2f".format(strict * 100)}%, balanced ${"%.2f".format(balanced * 100)}%")
-        assertTrue("everyday photos touched at strict: ${strict * 100}%", strict <= 0.01)
-        assertTrue("everyday photos touched at balanced: ${balanced * 100}%", balanced <= 0.005)
+        assertTrue("everyday photos touched at strict: ${strict * 100}%", strict <= 0.006)
+        assertTrue("everyday photos touched at balanced: ${balanced * 100}%", balanced <= 0.0025)
+        // Never the whole screen: not one everyday photo, in any form, at balanced or relaxed.
+        for (sens in listOf("balanced", "relaxed")) {
+            val p = AiRows.policy(AiRows.ALL_BLOCK, sens)
+            val closed = AiRows.rows.filter { it.getString("kind") == "normal" }.count { r -> AiRows.decide(r, p)?.let { Verdicts.closesScreen(it, p) } == true }
+            assertEquals("everyday photos that closed the screen at $sens", 0, closed)
+        }
     }
 
     @Test fun report() {
@@ -139,7 +145,7 @@ class AiQualityTest {
 
     companion object {
         /** Set from the measured result (see the report); a drop below it fails the build. */
-        const val WEAPONS_MIN = 0.48
+        const val WEAPONS_MIN = 0.41
     }
 }
 

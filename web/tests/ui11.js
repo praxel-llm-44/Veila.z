@@ -1,4 +1,5 @@
 // v0.11 site: languages (picker with search and flags), light/dark, opening page with prices, download page.
+const APP_V = require("fs").readFileSync(require("path").join(__dirname, "../lib/version.ts"), "utf8").match(/APP_VERSION = "([^"]+)"/)[1];
 const { chromium } = require("playwright");
 const API = process.env.API || "http://localhost:3100";
 let n = 0, fails = 0;
@@ -61,7 +62,7 @@ async function audit(p, tag) {
       await p.click("[data-testid=home-download]"); await p.waitForURL("**/download");
       const dl = p.locator("[data-testid=dl-button]");
       ok(await dl.getAttribute("href") === "/veila.apk" && (await dl.getAttribute("download")) !== null, `${T}: download page has the file button`);
-      ok((await p.textContent("main")).includes("0.10.2"), `${T}: version shown`);
+      ok((await p.textContent("main")).includes(APP_V), `${T}: version shown (${APP_V})`);
       ok(/\d+(\.\d)? MB/.test(await p.textContent(".dl-facts")), `${T}: size shown`);
       ok(await p.locator(".dl-grid ol li").count() === 7, `${T}: install and update steps`);
       await audit(p, `${T} download`);

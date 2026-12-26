@@ -454,32 +454,27 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
     }
 
     /**
-     * On a child's device, the screens that would switch Veila off (its accessibility page, app
-     * info, uninstall) are covered, unless a parent signed in on the device a few minutes ago.
+     * On a child's device, the screens that would switch Veila off are covered, unless a parent
+     * signed in on the device a few minutes ago: anything in Settings that names Veila (its
+     * accessibility switch, app info with uninstall / force stop / clear data, device admin), and
+     * the reset screens that would switch every accessibility service off at once.
+     * Returns the message to show, or null when the screen is fine.
      */
-    private fun tamperGate(pkg: String): Boolean {
-        if (!PolicyStore.isChildDevice(this) || PolicyStore.parentUnlocked(this)) return false
-        val guarded = pkg == "com.android.settings" || pkg.contains("packageinstaller") ||
-            pkg == "com.samsung.android.settings" || pkg == "com.google.android.permissioncontroller" ||
-            pkg == "com.samsung.accessibility" ||
-            // Samsung's Device care (force stop, sleeping apps) and the Play Store's uninstall button.
-            pkg == "com.samsung.android.lool" || pkg == "com.android.vending"
-        if (!guarded) return false
-        val name = getString(R.string.app_name)
-        var found = false
+    private fun tamperGate(pkg: String): String? {
+        if (!PolicyStore.isChildDevice(this) || PolicyStore.parentUnlocked(this)) return null
+        if (!Tamper.guardedPackage(pkg)) return null
+        val texts = ArrayList<String>()
         for (w in windows) {
             if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
             val root = w.root ?: continue
             if (root.packageName?.toString() != pkg) continue
             walk(root, 0) { n ->
-                if (!found) {
-                    val t = n.text?.toString() ?: n.contentDescription?.toString()
-                    if (t != null && t.contains(name, ignoreCase = true)) found = true
-                }
+                n.text?.toString()?.let { texts += it }
+                n.contentDescription?.toString()?.let { texts += it }
             }
-            if (found) break
         }
-        return found
+        val admin = VeilaAdmin.isActive(this)
+        return Tamper.verdict(pkg, texts, getString(R.string.app_name), admin, activating = !admin && VeilaAdmin.activating(this))
     }
 
     // ---------------------------------------------------------------- scanning
@@ -520,8 +515,8 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
         val p = policy
 
         // Whole-app gates: tampering, time limits, parent lock, blocked apps.
-        if (pkg != null && tamperGate(pkg)) {
-            fullScreenVeil("guard", "🛡 ההגדרות של Veila מוגנות", null)
+        if (pkg != null) tamperGate(pkg)?.let { message ->
+            fullScreenVeil("guard", message, null)
             return
         }
         if (pkg != null) {
@@ -1043,6 +1038,6 @@ class VeilaAccessibilityService : AccessibilityService(), SharedPreferences.OnSh
 
         @Volatile
         var running = false
-            private set
+            internal set // the service sets it; tests too
     }
 }

@@ -13,7 +13,7 @@ export class HttpError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-function secretHeaders(): Record<string, string> {
+export function secretHeaders(): Record<string, string> {
   if (!SECRET) throw new ConfigError("SUPABASE_SECRET_KEY is missing");
   // New keys (sb_secret_) go in apikey only; legacy service_role JWTs also as Bearer.
   return SECRET.startsWith("eyJ") ? { apikey: SECRET, Authorization: `Bearer ${SECRET}` } : { apikey: SECRET };

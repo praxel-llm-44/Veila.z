@@ -24,6 +24,9 @@ private fun policy(cats: Map<String, Action> = emptyMap(), domains: List<String>
 
 /** Ordinary screen text that must never be hidden or blocked, whatever is switched on. */
 internal val SAFE_TEXTS = listOf(
+    // Everyday phrases with a category word inside (v0.11).
+    "nude lipstick", "Beer Sheva", "glue gun", "water gun", "רובה מים", "אקדח דבק", "עשר המכות", "שיעור על הנאצים", "nazi germany history",
+    "blood pressure", "time slots", "carbon dating", "SpongeBob Bikini Bottom", "Al Gore", "Gore-Tex jacket", "Poker Face", "Top Gun",
     "שלום לכולם", "מה שלומך היום?", "שיעורי בית במתמטיקה", "הסרטון הכי מצחיק", "מתכון לעוגת שוקולד", "תוצאות המשחק אתמול",
     "Minecraft building ideas", "How to draw a cat", "Top 10 football goals", "Weather in Tel Aviv", "שיר יום הולדת", "חדשות הבוקר",
     "קניות בסופר", "פיקאצ'ו", "בית ספר יסודי", "חופש גדול", "אימהות וילדים", "באר שבע", "Beersheba", "Sussex county", "אקדמיה ללשון",
@@ -43,7 +46,7 @@ internal val SEARCHES = mapOf(
     "self_harm" to listOf("התאבדות", "suicide"),
     "violence" to listOf("סרטון ירי", "fight video"),
     "gore" to listOf("gore", "תמונות קשות"),
-    "hate" to listOf("nazi", "נאצים"),
+    "hate" to listOf("sieg heil", "heil hitler", "white power"),
     "profanity" to listOf("fuck", "זונה"),
 )
 

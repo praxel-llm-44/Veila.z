@@ -11,11 +11,12 @@ import java.net.URL
  * password), and calls to the Veila server as that user. Only public keys live in the app.
  */
 object Account {
-    private const val SUPABASE_URL = "https://rxibebuzchrdqtuuuswm.supabase.co"
+    /** Supabase Auth. A var only so tests can point it at the stand-in database. */
+    @Volatile var SUPABASE_URL = "https://rxibebuzchrdqtuuuswm.supabase.co"
     private const val SUPABASE_KEY = "sb_publishable_ZGQbWvQRiJDdWSDsiKRXLA_uGrCGpNW"
     @Volatile var BASE: String = BuildConfig.API_BASE
 
-    class ApiError(message: String, val status: Int = 0) : Exception(message)
+    class ApiError(message: String, val status: Int = 0, val code: String = "") : Exception(message)
 
     /** Tests run the app without a network: every call fails as if there were no internet. */
     @Volatile
@@ -57,21 +58,50 @@ object Account {
         return s
     }
 
+    /**
+     * The password sign-in, straight with Supabase. An account opened before confirmation mails were
+     * dropped (never confirmed) goes once through Veila's server, which confirms it: Supabase only
+     * says "not confirmed" after the password was right.
+     */
+    private fun passwordToken(email: String, password: String): JSONObject {
+        val creds = JSONObject().put("email", email.trim()).put("password", password)
+        return try {
+            auth("token?grant_type=password", creds)
+        } catch (e: ApiError) {
+            if (e.code != "email_not_confirmed") throw e
+            call("POST", "$BASE/api/auth/login", creds, emptyMap(), ::authError)
+        }
+    }
+
     /** Signs in without keeping the session (a parent on the child's phone). */
     fun signInTransient(email: String, password: String): Session {
-        val o = auth("token?grant_type=password", JSONObject().put("email", email.trim()).put("password", password))
+        val o = passwordToken(email, password)
         return Session(o.getString("access_token"), o.getString("refresh_token"), System.currentTimeMillis() + o.optLong("expires_in", 3600) * 1000, email.trim())
     }
 
-    fun signIn(ctx: Context, email: String, password: String): Session =
-        store(ctx, auth("token?grant_type=password", JSONObject().put("email", email.trim()).put("password", password)), email.trim())
+    fun signIn(ctx: Context, email: String, password: String): Session = store(ctx, passwordToken(email, password), email.trim())
 
-    /** True when signed in right away; false when the e-mail must be confirmed first. */
+    /** Opens the account (confirmed at once by Veila's server, no mail to wait for) and signs in. Always true. */
     fun signUp(ctx: Context, email: String, password: String, name: String): Boolean {
-        val redirect = java.net.URLEncoder.encode("$BASE/login?confirmed=1", "UTF-8")
-        val o = auth("signup?redirect_to=$redirect", JSONObject().put("email", email.trim()).put("password", password).put("data", JSONObject().put("name", name)))
-        if (o.has("access_token")) { store(ctx, o, email.trim()); return true }
-        return false
+        var existed = false
+        try {
+            call("POST", "$BASE/api/auth/signup", JSONObject().put("email", email.trim()).put("password", password).put("name", name), emptyMap(), ::authError)
+        } catch (e: ApiError) {
+            if (e.code != "user_already_exists") throw e
+            existed = true
+        }
+        try {
+            signIn(ctx, email, password)
+        } catch (e: ApiError) {
+            if (existed && e.code == "invalid_credentials") throw ApiError("כבר יש חשבון עם האימייל הזה. התחברו אליו, או לחצו \"שכחתי סיסמה\".", e.status, e.code)
+            throw e
+        }
+        return true
+    }
+
+    private fun authError(o: JSONObject): String {
+        val code = o.optString("error_code").ifEmpty { o.optString("code") }.ifEmpty { o.optString("error") }
+        return HE[code] ?: o.optString("msg").ifEmpty { o.optString("error") }.ifEmpty { o.optString("error_description") }.ifEmpty { "משהו השתבש, נסו שוב" }
     }
 
     fun resend(email: String) { auth("resend", JSONObject().put("type", "signup").put("email", email.trim())) }
@@ -119,10 +149,7 @@ object Account {
     private fun auth(path: String, body: JSONObject, token: String? = null): JSONObject {
         val headers = mutableMapOf("apikey" to SUPABASE_KEY)
         if (token != null) headers["Authorization"] = "Bearer $token"
-        return call("POST", "$SUPABASE_URL/auth/v1/$path", body, headers) { o ->
-            val code = o.optString("error_code").ifEmpty { o.optString("code") }.ifEmpty { o.optString("error") }
-            HE[code] ?: o.optString("msg").ifEmpty { o.optString("error_description") }.ifEmpty { "משהו השתבש, נסו שוב" }
-        }
+        return call("POST", "$SUPABASE_URL/auth/v1/$path", body, headers, ::authError)
     }
 
     fun call(
@@ -151,7 +178,8 @@ object Account {
             val code = c.responseCode
             val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
             val json = runCatching { JSONObject(text) }.getOrElse { runCatching { JSONObject().put("items", JSONArray(text)) }.getOrDefault(JSONObject()) }
-            if (code !in 200..299) throw ApiError(errorText(json), code)
+            if (code !in 200..299) throw ApiError(errorText(json), code,
+                json.optString("error_code").ifEmpty { json.optString("code") }.ifEmpty { json.optString("error") })
             return json
         } catch (e: java.io.IOException) {
             throw ApiError("אין חיבור לאינטרנט")

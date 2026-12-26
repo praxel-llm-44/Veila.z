@@ -36,7 +36,7 @@ async function auth<T>(path: string, body?: object, token?: string, method = "PO
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const code = data.error_code ?? data.code ?? data.error;
-    throw new Error(HE[code] ?? data.msg ?? data.error_description ?? "משהו השתבש, נסו שוב");
+    throw Object.assign(new Error(HE[code] ?? data.msg ?? data.error_description ?? "משהו השתבש, נסו שוב"), { code });
   }
   return data as T;
 }
@@ -62,15 +62,49 @@ export function storedSession(): AuthSession | null {
   }
 }
 
-export async function signIn(email: string, password: string) {
-  return save(await auth<TokenRes>("token?grant_type=password", { email: email.trim(), password }));
+/** Veila's own server (sign-up without a confirmation mail). */
+async function veila<T>(path: string, payload: object): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  } catch {
+    throw new Error("אין חיבור לאינטרנט");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const code = data.error_code ?? data.code;
+    throw Object.assign(new Error(HE[code] ?? data.msg ?? data.error ?? "משהו השתבש, נסו שוב"), { code });
+  }
+  return data as T;
 }
 
-/** Returns a session when e-mail confirmation is off, or null when the user must confirm first. */
-export async function signUp(email: string, password: string, name: string) {
-  const redirect = `${location.origin}/login?confirmed=1`;
-  const r = await auth<Partial<TokenRes>>(`signup?redirect_to=${encodeURIComponent(redirect)}`, { email: email.trim(), password, data: { name } });
-  return r.access_token ? save(r as TokenRes) : null;
+const codeOf = (e: unknown) => (e as { code?: string })?.code;
+
+export async function signIn(email: string, password: string) {
+  try {
+    return save(await auth<TokenRes>("token?grant_type=password", { email: email.trim(), password }));
+  } catch (e) {
+    // Opened before mails were dropped and never confirmed: the server confirms it (the password was right).
+    if (codeOf(e) !== "email_not_confirmed") throw e;
+    return save(await veila<TokenRes>("/api/auth/login", { email: email.trim(), password }));
+  }
+}
+
+/** Opens the account (confirmed at once, no mail to wait for) and signs in. */
+export async function signUp(email: string, password: string, name: string): Promise<AuthSession> {
+  let existed = false;
+  try {
+    await veila("/api/auth/signup", { email: email.trim(), password, name });
+  } catch (e) {
+    if (codeOf(e) !== "user_already_exists") throw e;
+    existed = true;
+  }
+  try {
+    return await signIn(email, password);
+  } catch (e) {
+    if (existed && codeOf(e) === "invalid_credentials") throw new Error("כבר יש חשבון עם האימייל הזה. התחברו אליו, או לחצו \"שכחתי סיסמה\".");
+    throw e;
+  }
 }
 
 export const resendConfirm = (email: string) => auth("resend", { type: "signup", email: email.trim() });

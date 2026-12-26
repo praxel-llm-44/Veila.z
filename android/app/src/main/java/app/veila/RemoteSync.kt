@@ -137,6 +137,8 @@ object RemoteSync {
     }
 
     fun unpairLocally(ctx: Context) {
+        // Disconnected by a parent: the app may be uninstalled again.
+        VeilaAdmin.remove(ctx)
         PolicyStore.prefs(ctx).edit()
             .remove(PolicyStore.KEY_DEVICE_TOKEN)
             .remove(PolicyStore.KEY_LOCK_UNTIL)
@@ -178,6 +180,7 @@ object RemoteSync {
             .put("app_version", BuildConfig.VERSION_NAME)
             .put("model", Build.MANUFACTURER + " " + Build.MODEL)
             .put("service_on", VeilaAccessibilityService.running)
+            .put("admin_on", VeilaAdmin.isActive(ctx))
             .put("blocked_count", prefs.getInt(PolicyStore.KEY_BLOCKED_COUNT, 0))
             .put("usage_min", usage)
             .put("platform", "android")

@@ -120,6 +120,8 @@ class MainActivity : Activity() {
             bg({ RemoteSync.sync(this) }, {
                 if (PolicyStore.isChildDevice(this) && (parentOnDevice != null || parentPin != null) && !PolicyStore.parentUnlocked(this)) endParentMode()
                 else if (PolicyStore.isChildDevice(this) && parentOnDevice == null && parentPin == null && !typing()) refreshCurrent()
+                // Back from Android's "activate device admin" screen: show the new state.
+                else if (PolicyStore.isChildDevice(this) && adminShown != VeilaAdmin.isActive(this) && !typing()) refreshCurrent()
                 else if (!PolicyStore.isManaged(this)) route()
             }) {}
         } else if (stack.isNotEmpty() && !typing()) refreshCurrent()
@@ -552,6 +554,7 @@ class MainActivity : Activity() {
         } else {
             addView(body(if (PolicyStore.isChildDevice(this@MainActivity)) "המכשיר מחובר להורה ומוגן." else "Veila פעילה במכשיר הזה.").apply { gravity = Gravity.CENTER })
         }
+        if (on && PolicyStore.isChildDevice(this@MainActivity)) addView(adminCard())
         if (PolicyStore.isChildDevice(this@MainActivity)) {
             addView(card(16).apply {
                 addView(title("👨‍👩‍👧 ההורה עדיין מחזיק את הטלפון?", 15f))
@@ -566,6 +569,25 @@ class MainActivity : Activity() {
                 else -> loadMe()
             }
         })
+    }
+
+    /** Uninstall protection: on a child's phone Veila cannot be uninstalled or switched off while it is on. */
+    /** What the protection card last showed, to redraw after Android's own screen. */
+    private var adminShown: Boolean? = null
+
+    private fun adminCard(): View = card(16).apply {
+        tag = "admin-card"
+        adminShown = VeilaAdmin.isActive(this@MainActivity)
+        if (VeilaAdmin.isActive(this@MainActivity)) {
+            addView(title("🔒 הגנה מפני הסרה פועלת", 15f, Ui.GREEN))
+            addView(body("הילד לא יכול להסיר את Veila, לכבות אותה או לעצור אותה.", size = 13f))
+        } else {
+            addView(title("🔒 הגנה מפני הסרה", 15f))
+            addView(body("כדי שהילד לא יוכל להסיר את Veila: לוחצים למטה ואז \"הפעל\" (באנגלית: Activate). זה לא נותן ל-Veila שום שליטה אחרת בטלפון.", size = 13f))
+            addView(button("הפעלת הגנה מפני הסרה", Kind.PRIMARY) {
+                runCatching { startActivity(VeilaAdmin.activateIntent(this@MainActivity)) }.onFailure { toast("לא הצלחנו לפתוח את המסך. נסו שוב.") }
+            }.apply { tag = "admin-on" })
+        }
     }
 
     // ================================================================ child device: locked app
@@ -861,6 +883,13 @@ class MainActivity : Activity() {
             addView(button("⚙ עריכת ההגדרות של $childName", Kind.SECONDARY) { go { editorScreen(childId, childName, onDevice = true) } })
             addView(button("בדיקת מערכת", Kind.GHOST) { startActivity(Intent(this@MainActivity, TestActivity::class.java)) })
             addView(button("הגדרות נגישות", Kind.GHOST) { disclosureThen { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } })
+            addView(adminCard())
+            if (VeilaAdmin.isActive(this@MainActivity)) addView(button("לאפשר הסרה של Veila", Kind.GHOST) {
+                AlertDialog.Builder(this@MainActivity).setTitle("לכבות את ההגנה מפני הסרה?")
+                    .setMessage("אחרי זה אפשר יהיה להסיר את Veila מהטלפון הזה. כדי להחזיר: \"הפעלת הגנה מפני הסרה\".")
+                    .setPositiveButton("לכבות") { _, _ -> VeilaAdmin.remove(this@MainActivity); toast("ההגנה כובתה. עכשיו אפשר להסיר את Veila."); window.decorView.postDelayed({ refreshCurrent() }, 400) }
+                    .setNegativeButton("ביטול", null).show()
+            }.apply { tag = "admin-off" })
             addView(button("🚪 יציאה ממצב הורה", Kind.PRIMARY) { endParentMode() })
             addView(body("כדי לנתק את המכשיר לגמרי: מהאפליקציה בטלפון של ההורה או מהאתר.", size = 12f).apply { gravity = Gravity.CENTER })
         }
@@ -1457,6 +1486,8 @@ class MainActivity : Activity() {
             addView(body(if (online) "● מחובר" else "נראה ${ago(seen)}", if (online) Ui.LIME else Ui.MUTED, 12f))
             if (report.has("service_on") && !report.optBoolean("service_on") && d.optString("platform") == "android")
                 addView(body("⚠ הסינון כבוי במכשיר", Ui.AMBER, 12f))
+            else if (report.has("admin_on") && !report.optBoolean("admin_on") && d.optString("platform") == "android")
+                addView(body("⚠ ההגנה מפני הסרה כבויה. להפעלה: בטלפון של הילד ← כניסת הורה", Ui.AMBER, 12f).apply { tag = "admin-off-warn" })
         }, LinearLayout.LayoutParams(0, -2, 1f))
         addView(TextView(this@MainActivity).apply {
             text = "✕"; setTextColor(Ui.MUTED); textSize = 15f; gravity = Gravity.CENTER

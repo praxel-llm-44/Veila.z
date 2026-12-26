@@ -28,6 +28,7 @@ export type Report = {
   app_version?: string;
   model?: string;
   service_on?: boolean;
+  admin_on?: boolean;
   blocked_count?: number;
   usage_min?: Record<string, number>;
   apps?: string[];

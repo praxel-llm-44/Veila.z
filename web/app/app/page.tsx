@@ -233,6 +233,9 @@ function ChildrenGrid({ list, now, onOpen, onAdded, onPatch, onError }: {
                 <div><b>{minutes(usageOf(c))}</b><span>היום</span></div>
                 <div><b>{c.devices.reduce((s, d) => s + (d.report.blocked_count ?? 0), 0)}</b><span>הוסתרו</span></div>
               </div>
+              {c.devices.some((d) => d.platform === "android" && d.report.service_on === false)
+                ? <div className="pill warn" data-testid="kid-filter-off">⚠ הסינון כבוי בטלפון</div>
+                : c.devices.some((d) => d.platform === "android" && d.report.admin_on === false) && <div className="pill warn" data-testid="kid-admin-off">⚠ ההגנה מפני הסרה כבויה</div>}
               {locked && <div className="pill warn">🔒 נעול עד {clock(c.lock_until)}</div>}
               {c.pass_until > now && <div className="pill">⏱ זמן נוסף עד {clock(c.pass_until)}</div>}
               <div className="row" onClick={(e) => e.stopPropagation()}>
@@ -427,6 +430,14 @@ function ChildView({ c, now, self, onBack, onPatch, onReload, onError }: {
           </div>
         </div>
       )}
+      {c.devices.some((d) => d.platform === "android" && d.report.service_on !== false && d.report.admin_on === false) && (
+        <div className="notice glass warn-box" role="alert" data-testid="admin-off">
+          <div>
+            <b>⚠ ההגנה מפני הסרה כבויה בטלפון של {c.name}</b>
+            <p className="small">בלי ההגנה הילד יכול להסיר את Veila. בטלפון של {c.name}: פותחים את Veila ← &quot;בקשה מההורה / כניסת הורה&quot; ← קוד הורה ← &quot;הפעלת הגנה מפני הסרה&quot;.</p>
+          </div>
+        </div>
+      )}
 
       {c.pending && (
         <div className="notice glass">
@@ -480,6 +491,7 @@ function ChildView({ c, now, self, onBack, onPatch, onReload, onError }: {
                 <b>{d.name}</b>
                 <div className="muted small"><span className={`dot ${online(d, now) ? "on" : ""}`} /> {online(d, now) ? "מחובר" : `נראה ${ago(d.last_seen, now)}`}{d.report.model ? ` · ${d.report.model}` : ""}</div>
                 {d.report.service_on === false && d.platform === "android" && <div className="alert">⚠ הסינון כבוי במכשיר הזה</div>}
+                {d.report.service_on !== false && d.report.admin_on === false && d.platform === "android" && <div className="alert">⚠ ההגנה מפני הסרה כבויה במכשיר הזה</div>}
               </div>
               <button className="icon-btn" title="שנה שם" onClick={() => renameDevice(d)}>✎</button>
               <button className="icon-btn" title="נתק" onClick={() => removeDevice(d)}>✕</button>
